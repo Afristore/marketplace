@@ -149,6 +149,13 @@ export async function invokeContract(
   const rpc = getRpc();
   const contract = getContract(contractId);
 
+  // Fetch the caller's account for the sequence number.
+  // For readonly calls, catch errors (e.g. 404 for unfunded/guest accounts)
+  // and construct an ephemeral dummy Account with sequence "0".
+  const account = readonly
+    ? await rpc
+        .getAccount(callerPublicKey)
+        .catch(() => new Account(callerPublicKey, "0"))
   // For read-only simulations, build a synthetic Account state so unfunded
   // or ephemeral callers do not fail with a 404 from rpc.getAccount.
   const sourcePublicKey = callerPublicKey || Keypair.random().publicKey();
