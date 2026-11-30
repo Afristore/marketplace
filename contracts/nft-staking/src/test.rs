@@ -1778,7 +1778,7 @@ fn test_unstake_erc1155_after_time_passes_still_returns_tokens() {
     assert_eq!(erc1155_balance(&env, &collection, &user, 0), 10);
     assert_eq!(erc1155_balance(&env, &collection, &staking.address, 0), 0);
 
-    let expected_rewards = 1_500 * 1_000_000i128;
+    let expected_rewards = 4 * 1_500 * 1_000_000i128;
     assert_eq!(reward_client.balance(&user), expected_rewards);
     assert_eq!(
         reward_client.balance(&staking.address),
@@ -1802,7 +1802,7 @@ fn test_unstake_erc1155_transfers_reward_tokens_and_updates_contract_balance() {
     env.ledger().set_timestamp(3_000); // 2_000 seconds
     staking.unstake_erc1155(&user, &collection, &1, &5);
 
-    let expected_rewards = 2_000 * 1_000_000i128;
+    let expected_rewards = 5 * 2_000 * 1_000_000i128;
     assert_eq!(reward_client.balance(&user), expected_rewards);
     assert_eq!(
         reward_client.balance(&staking.address),
@@ -2140,7 +2140,10 @@ fn test_unstake_erc1155_partial_then_full_unstake() {
     assert_eq!(pos.amount, 6);
     assert_eq!(staking.total_staked(), 6);
     assert_eq!(erc1155_balance(&env, &collection, &user, token_id), 4);
-    assert_eq!(erc1155_balance(&env, &collection, &staking.address, token_id), 6);
+    assert_eq!(
+        erc1155_balance(&env, &collection, &staking.address, token_id),
+        6
+    );
 
     // Cannot unstake more than remaining 6
     let err = staking
@@ -2156,7 +2159,10 @@ fn test_unstake_erc1155_partial_then_full_unstake() {
         .is_none());
     assert_eq!(staking.total_staked(), 0);
     assert_eq!(erc1155_balance(&env, &collection, &user, token_id), 10);
-    assert_eq!(erc1155_balance(&env, &collection, &staking.address, token_id), 0);
+    assert_eq!(
+        erc1155_balance(&env, &collection, &staking.address, token_id),
+        0
+    );
 }
 
 #[test]

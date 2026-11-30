@@ -20,7 +20,7 @@ jest.mock("@/lib/contract", () => ({
   updateListing: jest.fn(),
   stroopsToXlm: () => "1",
 }));
-jest.mock("@/lib/config", () => ({ config: { indexerUrl: "" } }));
+jest.mock("@/lib/config", () => ({ config: { indexerUrl: "", network: "testnet" } }));
 jest.mock("@/lib/errors", () => ({
   getReadableErrorMessage: (_e: unknown, fallback: string) => fallback,
 }));

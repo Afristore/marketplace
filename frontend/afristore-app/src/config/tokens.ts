@@ -62,7 +62,7 @@ export function isValidTokenAddress(address: string): boolean {
 }
 
 function getTokenAddress(symbol: TokenSymbol): string | null {
-  const networkKey = config.network.toLowerCase();
+  const networkKey = (config.network ?? "testnet").toLowerCase();
   const address = TOKEN_ADDRESSES_BY_NETWORK[networkKey]?.[symbol];
   if (!address || !isValidTokenAddress(address)) {
     return null;

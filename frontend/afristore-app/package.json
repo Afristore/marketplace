@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "next dev",
     "dev:e2e": "NEXT_PUBLIC_E2E_MOCK_CHAIN=true next dev",
-    "build": "next build",
+    "build": "next build --webpack",
     "start": "next start",
     "lint": "eslint \"src/**/*.{ts,tsx,js,jsx}\"",
     "type-check": "tsc --noEmit",

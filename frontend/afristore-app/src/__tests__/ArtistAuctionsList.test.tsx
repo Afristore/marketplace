@@ -104,7 +104,9 @@ describe("ArtistAuctionsList", () => {
       }),
     ];
     render(<ArtistAuctionsList artistPublicKey="GARTIST" />);
-    expect(screen.getByText("Ended")).toBeInTheDocument();
+    const row = screen.getByTestId("artist-auction-7");
+    expect(within(row).getByTestId("time-left")).toHaveTextContent("Ended");
+    expect(within(row).getAllByText("Ended")).toHaveLength(2);
     expect(screen.queryByText("Cancel Auction")).not.toBeInTheDocument();
 
     await userEvent.click(screen.getByText("Finalize Auction"));

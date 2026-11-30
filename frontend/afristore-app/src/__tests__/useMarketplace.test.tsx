@@ -33,6 +33,7 @@ jest.mock("@/lib/contract", () => ({
 
 jest.mock("@/lib/indexer", () => ({
   fetchListings: jest.fn().mockResolvedValue({ listings: [], total: 0 }),
+  fetchArtistListings: jest.fn().mockRejectedValue(new Error("no indexer")),
 }));
 
 jest.mock("@/lib/config", () => ({
@@ -45,7 +46,8 @@ jest.mock("@/lib/ipfs", () => ({
 }));
 
 jest.mock("@/lib/errors", () => ({
-  getReadableErrorMessage: (_e: unknown, fallback: string) => fallback,
+  getReadableErrorMessage: (e: unknown, fallback: string) =>
+    e instanceof Error && e.message ? e.message : fallback,
 }));
 
 jest.mock("@/lib/token-support", () => ({
@@ -400,31 +402,32 @@ describe("listing metadata (#1333, #1334)", () => {
     expect(metadataChanged({ ...baseUpdate, title: "Dusk" })).toBe(true);
   });
 
-  it("keeps the pinned CID and skips IPFS on a price-only edit", async () => {
+  it("updates price with ABI-aligned updateListing args and skips IPFS", async () => {
     mockUpdateListing.mockResolvedValueOnce(true);
     const { result } = renderHook(() => useUpdateListing("GARTIST"));
     await act(async () => {
       await result.current.update(baseUpdate);
     });
     expect(uploadMetadataToIPFS).not.toHaveBeenCalled();
-    expect(mockUpdateListing.mock.calls[0][2]).toBe("QmOldMeta");
+    expect(mockUpdateListing).toHaveBeenCalledWith(
+      "GARTIST",
+      7,
+      20,
+      "CTOKEN",
+    );
   });
 
-  it("re-pins edited metadata instead of blank fields", async () => {
+  it("rejects metadata edits during update_listing without re-pinning", async () => {
     mockUpdateListing.mockResolvedValueOnce(true);
     const { result } = renderHook(() => useUpdateListing("GARTIST"));
+    let ok = true;
     await act(async () => {
-      await result.current.update({ ...baseUpdate, title: "Dusk" });
+      ok = await result.current.update({ ...baseUpdate, title: "Dusk" });
     });
-    expect(uploadMetadataToIPFS).toHaveBeenCalledWith(
-      expect.objectContaining({
-        title: "Dusk",
-        artist: "Ada",
-        description: "Warm",
-        image: "ipfs://QmOld",
-      }),
-      "Dusk",
-    );
+    expect(ok).toBe(false);
+    expect(uploadMetadataToIPFS).not.toHaveBeenCalled();
+    expect(mockUpdateListing).not.toHaveBeenCalled();
+    expect(result.current.error).toContain("update_listing only supports price and recipient changes");
   });
 });
 

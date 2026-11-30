@@ -15,12 +15,7 @@ pub fn publish_distributed(
 }
 
 #[allow(deprecated)]
-pub fn publish_token_rescued(
-    env: &Env,
-    token: Address,
-    recipient: Address,
-    amount: i128,
-) {
+pub fn publish_token_rescued(env: &Env, token: Address, recipient: Address, amount: i128) {
     env.events().publish(
         (Symbol::new(env, "token_rescued"),),
         (token, recipient, amount),

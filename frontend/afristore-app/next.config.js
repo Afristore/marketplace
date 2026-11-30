@@ -2,9 +2,7 @@ const { withSentryConfig } = require("@sentry/nextjs");
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  experimental: {
-    outputFileTracingRoot: require("path").resolve(__dirname, "../../"),
-  },
+  outputFileTracingRoot: require("path").resolve(__dirname, "../../"),
   serverExternalPackages: ['@stellar/stellar-sdk', 'sodium-native'],
   reactStrictMode: true,
   images: {

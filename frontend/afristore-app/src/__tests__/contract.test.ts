@@ -300,37 +300,39 @@ describe("contract method serialization (#1307)", () => {
     expect(Number(recipients[0].percentage)).toBe(100);
   });
 
-  it("createAuction sends seven typed arguments with the royalty as u32", async () => {
-    const cid = "QmSerializeCid";
+  it("createAuction sends eight typed arguments matching the contract signature", async () => {
     const { method, args } = await captureCall(() =>
       createAuction(
         SERIALIZE_ARTIST,
-        cid,
+        DEFAULT_TOKEN.address,
+        SERIALIZE_COLLECTION,
+        7,
+        1,
         2,
         3600,
-        500,
         [{ address: SERIALIZE_ARTIST, percentage: 100 }],
-        DEFAULT_TOKEN.address,
       ),
     );
 
     expect(method).toBe("create_auction");
-    expect(args).toHaveLength(7);
+    expect(args).toHaveLength(8);
     expect(args.map((arg) => arg.switch().name)).toEqual([
       "scvAddress",
-      "scvBytes",
       "scvAddress",
+      "scvAddress",
+      "scvU64",
+      "scvU64",
       "scvI128",
       "scvU64",
-      "scvU32",
       "scvVec",
     ]);
     expect(scValToNative(args[0])).toBe(SERIALIZE_ARTIST);
-    expect(Buffer.from(scValToNative(args[1]) as Uint8Array).toString("utf-8")).toBe(cid);
-    expect(scValToNative(args[2])).toBe(DEFAULT_TOKEN.address);
-    expect(scValToNative(args[3])).toBe(20_000_000n);
-    expect(scValToNative(args[4])).toBe(3600n);
-    expect(scValToNative(args[5])).toBe(500);
+    expect(scValToNative(args[1])).toBe(DEFAULT_TOKEN.address);
+    expect(scValToNative(args[2])).toBe(SERIALIZE_COLLECTION);
+    expect(scValToNative(args[3])).toBe(7n);
+    expect(scValToNative(args[4])).toBe(1n);
+    expect(scValToNative(args[5])).toBe(20_000_000n);
+    expect(scValToNative(args[6])).toBe(3600n);
   });
 
   it("buyArtwork sends the buyer address and the listing id as u64", async () => {

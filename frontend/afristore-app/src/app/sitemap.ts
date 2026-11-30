@@ -42,9 +42,15 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     },
   ];
 
-  // Fetch active listings via the indexer client, which unwraps the
-  // paginated `{ listings, total }` response and never throws.
-  const { listings } = await fetchListings({ status: "Active", limit: 1000 });
+  // Fetch active listings and collections; fall back gracefully if the indexer
+  // is unconfigured or unreachable during static build / prerender.
+  let listings: Awaited<ReturnType<typeof fetchListings>>["listings"] = [];
+  try {
+    const res = await fetchListings({ status: "Active", limit: 1000 });
+    listings = res.listings;
+  } catch {
+    listings = [];
+  }
 
   // The indexer exposes ledger sequences, not timestamps, so a ledger number
   // cannot be turned into a date. Use the generation time instead.
@@ -59,7 +65,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.7,
     }));
 
-  const { collections } = await getCollections();
+  let collections: Awaited<ReturnType<typeof getCollections>>["collections"] = [];
+  try {
+    const res = await getCollections();
+    collections = res.collections;
+  } catch {
+    collections = [];
+  }
 
   const collectionPages = collections.map((collection) => {
     const created = collection.createdAt ? new Date(collection.createdAt) : null;

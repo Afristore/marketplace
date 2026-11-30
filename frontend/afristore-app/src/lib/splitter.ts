@@ -1,9 +1,6 @@
 import {
-  Account,
   Address,
   BASE_FEE,
-  Contract,
-  Keypair,
   nativeToScVal,
   Operation,
   scValToNative,
@@ -12,7 +9,7 @@ import {
   xdr,
 } from "@stellar/stellar-sdk";
 import { config } from "./config";
-import { getConnectedPublicKey, signWithFreighter } from "./freighter";
+import { signWithFreighter } from "./freighter";
 import { mapSorobanErrorMessage } from "./errors";
 import { invokeContract, submitTransaction } from "./contract";
 import {
@@ -152,49 +149,8 @@ async function initializeSplitter(
   );
 }
 
-async function getSimulationAccount(
-  rpc: SorobanRpc.Server,
-  callerPublicKey?: string,
-): Promise<Account> {
-  const connected =
-    callerPublicKey || (await getConnectedPublicKey().catch(() => null));
-  const pubKey = connected || Keypair.random().publicKey();
-
-  try {
-    return await rpc.getAccount(pubKey);
-  } catch {
-    return new Account(pubKey, "0");
-  }
-}
-
 export async function getSplitterRecipients(
   contractId: string,
-  callerPublicKey?: string,
-): Promise<SplitterRecipient[]> {
-  try {
-    const contract = new Contract(contractId);
-    const rpc = getRpc();
-    const account = await getSimulationAccount(rpc, callerPublicKey);
-
-    const [beneficiariesResult, sharesResult] = await Promise.all([
-      rpc.simulateTransaction(new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: getNetworkPassphrase(),
-      })
-        .addOperation(contract.call("get_beneficiaries"))
-        .setTimeout(30)
-        .build()),
-      rpc.simulateTransaction(new TransactionBuilder(account, {
-        fee: BASE_FEE,
-        networkPassphrase: getNetworkPassphrase(),
-      })
-        .addOperation(contract.call("get_shares"))
-        .setTimeout(30)
-        .build()),
-    ]);
-
-    if (SorobanRpc.Api.isSimulationError(beneficiariesResult) || SorobanRpc.Api.isSimulationError(sharesResult)) {
-      throw new Error("Unable to fetch splitter recipients.");
   publicKey?: string,
 ): Promise<SplitterRecipient[]> {
   try {
@@ -222,25 +178,6 @@ export async function getSplitterRecipients(
 
 export async function getPendingBalance(
   contractId: string,
-  callerPublicKey?: string,
-): Promise<number> {
-  const contract = new Contract(contractId);
-  const rpc = getRpc();
-  const account = await getSimulationAccount(rpc, callerPublicKey);
-
-  // Get the token address from the contract
-  const tokenTx = new TransactionBuilder(account, {
-    fee: BASE_FEE,
-    networkPassphrase: getNetworkPassphrase(),
-  })
-    .addOperation(contract.call("get_token"))
-    .setTimeout(30)
-    .build();
-
-  const simResult = await rpc.simulateTransaction(tokenTx);
-
-  if (SorobanRpc.Api.isSimulationError(simResult)) {
-    throw new Error("Unable to fetch token address from splitter.");
   publicKey?: string,
 ): Promise<number> {
   if (!publicKey) {

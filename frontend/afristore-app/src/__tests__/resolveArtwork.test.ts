@@ -48,7 +48,9 @@ describe("resolveArtwork", () => {
     expect(mockFetchListingById).toHaveBeenCalledWith(1);
     expect(result?.listing?.artist).toBe("GREALARTIST");
     expect(result?.metadata?.title).toBe("Real Artwork");
-    expect(JSON.stringify(result)).not.toMatch(/unsplash|Ndebele Geometry/);
+    expect(
+      JSON.stringify(result, (_k, v) => (typeof v === "bigint" ? v.toString() : v)),
+    ).not.toMatch(/unsplash|Ndebele Geometry/);
   });
 
   it.each(["1", "3", "6"])(

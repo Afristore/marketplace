@@ -17,12 +17,15 @@ describe("errors.ts", () => {
       expect(SOROBAN_ERROR_MESSAGES[22]).toBe(
         "The contract rejected this request for safety reasons."
       );
+      expect(SOROBAN_ERROR_MESSAGES[28]).toBe(
+        "This auction already has bids and can no longer be cancelled."
+      );
     });
 
     it("should have valid range of error codes", () => {
       const codes = Object.keys(SOROBAN_ERROR_MESSAGES).map(Number);
       expect(Math.min(...codes)).toBe(1);
-      expect(Math.max(...codes)).toBe(22);
+      expect(Math.max(...codes)).toBe(28);
     });
   });
 
