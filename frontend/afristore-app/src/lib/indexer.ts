@@ -4,7 +4,7 @@
 
 import axios, { AxiosError, isAxiosError } from "axios";
 import { config } from "./config";
-import type { Listing, Auction } from "./contract";
+import type { Listing, Auction, Offer } from "./contract";
 
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_RETRIES = 3;
@@ -740,6 +740,73 @@ export async function fetchOwnedListings(owner: string): Promise<Listing[]> {
     return (raw as { listings: unknown[] }).listings.map(normalizeListing);
   }
   return [];
+}
+
+export interface IndexedOffer extends Offer {
+  listing?: Listing | null;
+}
+
+export function normalizeOffer(raw: unknown): IndexedOffer {
+  const o = (raw ?? {}) as Record<string, unknown>;
+  const pick = (snake: string, camel: string) =>
+    o[snake] !== undefined ? o[snake] : o[camel];
+  const rawListing = o.listing;
+  return {
+    offer_id: Number(pick("offer_id", "offerId")),
+    listing_id: Number(pick("listing_id", "listingId")),
+    offerer: addrString(o.offerer),
+    amount: toBigIntValue(o.amount),
+    token: addrString(o.token),
+    status: String(o.status ?? "Pending") as Offer["status"],
+    created_at: Number(pick("created_at", "createdAtLedger") ?? 0),
+    listing:
+      rawListing && typeof rawListing === "object"
+        ? normalizeListing(rawListing)
+        : null,
+  };
+}
+
+/**
+ * Fetch offers from the indexer with optional filters (`offerer`, `owner`,
+ * `listing_id`, `status`, `limit`, `offset`), including listing summaries.
+ * Throws if the indexer is unreachable so callers can fall back to on-chain.
+ */
+export async function fetchOffers(
+  options: {
+    listing_id?: number;
+    offerer?: string;
+    owner?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{ offers: IndexedOffer[]; total?: number }> {
+  const params = new URLSearchParams();
+  if (options.listing_id != null)
+    params.set("listing_id", String(options.listing_id));
+  if (options.offerer) params.set("offerer", options.offerer);
+  if (options.owner) params.set("owner", options.owner);
+  if (options.status) params.set("status", options.status);
+  if (options.limit != null) params.set("limit", String(options.limit));
+  if (options.offset != null) params.set("offset", String(options.offset));
+  const q = params.toString();
+  const raw = await fetchWithRetry<unknown>(`/offers${q ? `?${q}` : ""}`);
+  if (raw == null) return { offers: [], total: 0 };
+  if (
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    Array.isArray((raw as { offers?: unknown }).offers)
+  ) {
+    const r = raw as { offers: unknown[]; total?: number };
+    return {
+      offers: r.offers.map(normalizeOffer),
+      total: r.total,
+    };
+  }
+  if (Array.isArray(raw)) {
+    return { offers: raw.map(normalizeOffer) };
+  }
+  throw new Error("Invalid response from offer indexer");
 }
 
 /**

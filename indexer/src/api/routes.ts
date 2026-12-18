@@ -316,9 +316,9 @@ router.get('/auctions/:id', async (req: Request, res: Response) => {
     }
 });
 
-// GET /offers — all offers for a listing
+// GET /offers?listing_id=&offerer=&owner=&status=&limit=&offset=
 router.get('/offers', async (req: Request, res: Response) => {
-    const { listing_id } = req.query;
+    const { listing_id, offerer, owner, status, limit, offset } = req.query;
     try {
         const where: any = {};
         if (listing_id) {
@@ -327,12 +327,63 @@ router.get('/offers', async (req: Request, res: Response) => {
             }
             where.listingId = BigInt(listing_id as string);
         }
+        if (offerer) where.offerer = offerer as string;
+        if (status) where.status = status as string;
 
-        const results = await prisma.offer.findMany({
-            where,
-            orderBy: { updatedAtLedger: 'desc' },
-        });
-        res.json(serialize(results));
+        const take = Number(limit) > 0 ? Math.min(Number(limit), 1000) : 50;
+        const rawOffset = Number(offset || 0);
+        const skip = Number.isFinite(rawOffset) && rawOffset > 0
+            ? Math.min(rawOffset, 10_000)
+            : undefined;
+
+        let ownerListings: any[] | null = null;
+        if (owner) {
+            ownerListings = await prisma.listing.findMany({
+                where: {
+                    OR: [
+                        { owner: owner as string },
+                        { owner: null, artist: owner as string },
+                    ],
+                    ...(where.listingId !== undefined ? { listingId: where.listingId } : {}),
+                },
+            });
+            if (ownerListings.length === 0) {
+                return res.json({ offers: [], total: 0 });
+            }
+            where.listingId = { in: ownerListings.map((l) => l.listingId) };
+        }
+
+        const [results, total] = await prisma.$transaction([
+            prisma.offer.findMany({
+                where,
+                orderBy: { updatedAtLedger: 'desc' },
+                take,
+                skip,
+            }),
+            prisma.offer.count({ where }),
+        ]);
+
+        const listingsById = new Map<string, any>();
+        if (ownerListings) {
+            for (const l of ownerListings) {
+                listingsById.set(l.listingId.toString(), mapListing(l));
+            }
+        } else if (results.length > 0) {
+            const listingIds = Array.from(new Set(results.map((o) => o.listingId)));
+            const listings = await prisma.listing.findMany({
+                where: { listingId: { in: listingIds } },
+            });
+            for (const l of listings) {
+                listingsById.set(l.listingId.toString(), mapListing(l));
+            }
+        }
+
+        const enriched = results.map((o) => ({
+            ...o,
+            listing: listingsById.get(o.listingId.toString()) ?? null,
+        }));
+
+        res.json({ offers: serialize(enriched), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch offers' });
