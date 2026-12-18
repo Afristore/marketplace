@@ -5,6 +5,7 @@ use soroban_sdk::{contracttype, Address, Env, Symbol};
 #[derive(Clone)]
 pub enum DataKey {
     Config,
+    PendingAdmin,
     NextListingId,
     NextPositionId,
     Listing(u64),
@@ -134,4 +135,23 @@ pub fn is_currency_whitelisted(env: &Env, currency: &Address) -> bool {
     env.storage()
         .persistent()
         .has(&DataKey::WhitelistedCurrency(currency.clone()))
+}
+
+pub fn remove_currency_symbol(env: &Env, currency: &Address) {
+    let key = DataKey::WhitelistedCurrency(currency.clone());
+    env.storage().persistent().remove(&key);
+}
+
+pub fn get_pending_admin(env: &Env) -> Option<Address> {
+    env.storage().instance().get(&DataKey::PendingAdmin)
+}
+
+pub fn set_pending_admin(env: &Env, new_admin: &Address) {
+    env.storage().instance().set(&DataKey::PendingAdmin, new_admin);
+    extend_instance_ttl(env);
+}
+
+pub fn remove_pending_admin(env: &Env) {
+    env.storage().instance().remove(&DataKey::PendingAdmin);
+    extend_instance_ttl(env);
 }

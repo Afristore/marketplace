@@ -3941,3 +3941,131 @@ fn test_public_getters_return_on_chain_state() {
     env.ledger().with_mut(|l| l.timestamp = 1_000 + 30 * 86400);
     assert_eq!(client.get_accrued_interest(&position_id), 5_000_000);
 }
+
+// ── Admin config rotation & currency delisting tests (#1395) ──────────────────
+
+fn setup_admin_test<'a>(
+    env: &'a Env,
+) -> (
+    LendingContractClient<'a>,
+    Address,
+    Address,
+    Address,
+) {
+    env.mock_all_auths();
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(env, &contract_id);
+
+    let admin = Address::generate(env);
+    let fee_receiver = Address::generate(env);
+    let (oracle_id, _) = create_mock_oracle(env);
+
+    client.initialize(
+        &admin,
+        &fee_receiver,
+        &oracle_id,
+        &100,
+        &500,
+        &16000,
+        &20000,
+        &11000,
+        &15000,
+        &300,
+    );
+
+    (client, admin, fee_receiver, oracle_id)
+}
+
+#[test]
+fn test_admin_remove_currency_and_config_rotation() {
+    let env = Env::default();
+    let (client, admin, _fee_receiver, _oracle_id) = setup_admin_test(&env);
+
+    let (col_token, _) = create_token(&env, &admin);
+    let sym = Symbol::new(&env, "USDC");
+    client.whitelist_currency(&col_token.address, &sym);
+    assert!(client.is_currency_whitelisted(&col_token.address));
+
+    client.admin_remove_currency(&col_token.address);
+    assert!(!client.is_currency_whitelisted(&col_token.address));
+
+    let new_oracle = Address::generate(&env);
+    client.admin_set_oracle(&new_oracle);
+    assert_eq!(client.get_config().oracle_address, new_oracle);
+
+    let new_fee_receiver = Address::generate(&env);
+    client.admin_set_fee_receiver(&new_fee_receiver);
+    assert_eq!(client.get_config().fee_receiver, new_fee_receiver);
+
+    client.admin_set_staleness_window(&600);
+    assert_eq!(client.get_config().max_price_staleness_secs, 600);
+}
+
+#[test]
+#[should_panic(expected = "Currency is not whitelisted")]
+fn test_admin_remove_currency_not_whitelisted_panics() {
+    let env = Env::default();
+    let (client, _admin, _, _) = setup_admin_test(&env);
+    let unknown = Address::generate(&env);
+    client.admin_remove_currency(&unknown);
+}
+
+#[test]
+#[should_panic(expected = "Invalid staleness window: must be greater than zero")]
+fn test_admin_set_staleness_window_zero_panics() {
+    let env = Env::default();
+    let (client, _admin, _, _) = setup_admin_test(&env);
+    client.admin_set_staleness_window(&0);
+}
+
+#[test]
+fn test_two_step_transfer_admin_success() {
+    let env = Env::default();
+    let (client, admin, _, _) = setup_admin_test(&env);
+    let new_admin = Address::generate(&env);
+
+    client.transfer_admin(&new_admin);
+    // Admin has not changed until accept_admin is called.
+    assert_eq!(client.get_config().admin, admin);
+
+    client.accept_admin();
+    assert_eq!(client.get_config().admin, new_admin);
+}
+
+#[test]
+#[should_panic(expected = "No pending admin")]
+fn test_accept_admin_without_transfer_panics() {
+    let env = Env::default();
+    let (client, _admin, _, _) = setup_admin_test(&env);
+    client.accept_admin();
+}
+
+#[test]
+#[should_panic]
+fn test_admin_set_oracle_non_admin_panics() {
+    let env = Env::default();
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let (oracle_id, _) = create_mock_oracle(&env);
+
+    env.mock_all_auths();
+    client.initialize(
+        &admin,
+        &fee_receiver,
+        &oracle_id,
+        &100,
+        &500,
+        &16000,
+        &20000,
+        &11000,
+        &15000,
+        &300,
+    );
+
+    // Clear mocked auths so admin.require_auth() fails.
+    env.set_auths(&[]);
+    client.admin_set_oracle(&Address::generate(&env));
+}
