@@ -9,7 +9,7 @@ const { mockPrisma, mockResolve } = vi.hoisted(() => ({
 }));
 
 vi.mock('../db.js', () => ({ default: mockPrisma }));
-vi.mock('../ipfs.js', () => ({ resolveMetadataCategory: mockResolve }));
+vi.mock('../ipfs.js', () => ({ resolveListingMetadata: mockResolve }));
 
 import { runCategoryBackfill } from '../backfill-categories.js';
 
@@ -26,7 +26,7 @@ describe('runCategoryBackfill', () => {
       { listingId: 2, metadataCid: 'cidA' },
       { listingId: 3, metadataCid: 'cidB' },
     ]);
-    mockResolve.mockImplementation(async (cid: string) => (cid === 'cidA' ? 'Art' : 'Music'));
+    mockResolve.mockImplementation(async (cid: string) => ({ category: cid === 'cidA' ? 'Art' : 'Music', title: `T-${cid}`, description: null, artistName: null }));
 
     await runCategoryBackfill();
 
@@ -34,6 +34,7 @@ describe('runCategoryBackfill', () => {
     const ops = mockPrisma.$transaction.mock.calls[0][0];
     expect(ops).toHaveLength(3);
     expect(ops.map((o: any) => o.data.category)).toEqual(['Art', 'Art', 'Music']);
+    expect(ops.map((o: any) => o.data.title)).toEqual(['T-cidA', 'T-cidA', 'T-cidB']);
     expect(mockResolve).toHaveBeenCalledTimes(2); // CID cache
   });
 
@@ -48,7 +49,7 @@ describe('runCategoryBackfill', () => {
 
   it('does not throw when the batch transaction fails (rolled back, re-runnable)', async () => {
     mockPrisma.listing.findMany.mockResolvedValue([{ listingId: 1, metadataCid: 'cidA' }]);
-    mockResolve.mockResolvedValue('Art');
+    mockResolve.mockResolvedValue({ category: 'Art', title: null, description: null, artistName: null });
     mockPrisma.$transaction.mockRejectedValue(new Error('constraint violation'));
 
     await expect(runCategoryBackfill()).resolves.toBeUndefined();

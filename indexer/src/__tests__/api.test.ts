@@ -8,6 +8,7 @@ const mockPrisma = vi.hoisted(() => {
   const prisma = {
     listing: {
       findMany: vi.fn(),
+      findUnique: vi.fn(),
       findFirst: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
@@ -63,6 +64,8 @@ const mockRedis = vi.hoisted(() => ({
 
 vi.mock('../db', () => ({ default: mockPrisma }));
 vi.mock('../redis.js', () => ({ default: mockRedis }));
+const mockResolveMetadataJson = vi.hoisted(() => vi.fn());
+vi.mock('../ipfs.js', () => ({ resolveMetadataJson: mockResolveMetadataJson }));
 
 import router, { eventMatchesWallet } from '../api/routes';
 
@@ -259,6 +262,66 @@ describe('GET /listings', () => {
     expect(mockPrisma.listing.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ orderBy: { createdAtLedger: 'asc' } })
     );
+  });
+});
+
+// ── GET /listings?search= ─────────────────────────────────────────────────────
+
+describe('GET /listings?search=', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('matches artwork title, description and artist display name as well as addresses', async () => {
+    mockPrisma.listing.findMany.mockResolvedValue([]);
+    mockPrisma.listing.count.mockResolvedValue(0);
+
+    await request(app).get('/listings?search=Adire');
+
+    const where = mockPrisma.listing.findMany.mock.calls[0][0].where;
+    const fields = where.OR.map((c: object) => Object.keys(c)[0]);
+    expect(fields).toEqual(['title', 'description', 'artistName', 'artist', 'collection']);
+    expect(where.OR[0]).toEqual({ title: { contains: 'Adire', mode: 'insensitive' } });
+  });
+});
+
+// ── GET /listings/:id ─────────────────────────────────────────────────────────
+
+describe('GET /listings/:id', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('returns 400 for a malformed id instead of a 500', async () => {
+    const res = await request(app).get('/listings/abc');
+
+    expect(res.status).toBe(400);
+    expect(mockPrisma.listing.findUnique).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 when the listing is not indexed', async () => {
+    mockPrisma.listing.findUnique.mockResolvedValue(null);
+
+    const res = await request(app).get('/listings/99');
+
+    expect(res.status).toBe(404);
+  });
+
+  it('returns the listing with resolved metadata', async () => {
+    mockPrisma.listing.findUnique.mockResolvedValue({ ...sampleListing, metadataCid: 'QmCid' });
+    mockResolveMetadataJson.mockResolvedValue({ title: 'Adire Dreams' });
+
+    const res = await request(app).get('/listings/1');
+
+    expect(res.status).toBe(200);
+    expect(res.body.metadata).toEqual({ title: 'Adire Dreams' });
+    expect(mockResolveMetadataJson).toHaveBeenCalledWith('QmCid');
+  });
+
+  it('returns metadata: null when the listing has no CID', async () => {
+    mockPrisma.listing.findUnique.mockResolvedValue({ ...sampleListing, metadataCid: null });
+
+    const res = await request(app).get('/listings/1');
+
+    expect(res.status).toBe(200);
+    expect(res.body.metadata).toBeNull();
+    expect(mockResolveMetadataJson).not.toHaveBeenCalled();
   });
 });
 
@@ -805,6 +868,19 @@ describe('PUT /wallets/:address/preferences', () => {
         }),
       })
     );
+  });
+
+  it('persists the full preference payload including notification and language fields', async () => {
+    mockPrisma.userPreferences.upsert.mockResolvedValue({});
+
+    await request(app)
+      .put('/wallets/GWALLET/preferences')
+      .send({ theme: 'dark', currency: 'NGN', priceAlerts: true, offerUpdates: false, auctionEndings: false, language: 'fr' });
+
+    const args = mockPrisma.userPreferences.upsert.mock.calls[0][0];
+    const expected = { theme: 'dark', currency: 'NGN', priceAlerts: true, offerUpdates: false, auctionEndings: false, language: 'fr' };
+    expect(args.update).toEqual(expected);
+    expect(args.create).toEqual({ walletAddress: 'GWALLET', ...expected });
   });
 
   it('updates an existing preferences record via upsert', async () => {

@@ -1,3 +1,5 @@
+import { readFileSync } from "fs";
+import { join } from "path";
 import {
   Account,
   Address,
@@ -26,6 +28,15 @@ import {
   xlmToStroops,
   getAllListings,
   getAllAuctions,
+  updateListing,
+  cancelListing,
+  placeBid,
+  finalizeAuction,
+  cancelAuction,
+  makeOffer,
+  withdrawOffer,
+  acceptOffer,
+  rejectOffer,
   parseAuctionFromScVal,
   parseListingFromScVal,
   pollTransaction,
@@ -520,5 +531,190 @@ describe("ScVal struct parsing (#1331)", () => {
     expect(Number.isNaN(parseAuctionFromScVal(auctionScVal()).token_id)).toBe(
       false,
     );
+  });
+});
+
+// ── ABI conformance against the Rust contract (#1366) ─────────────────────────
+//
+// `args` is an xdr.ScVal[], so tsc can't notice when a client encoder drifts
+// from the contract signature. These tests parse the real Rust `pub fn`
+// signatures and compare argument count, order, and ScVal type for every
+// marketplace entry point the client writes to.
+
+const RUST_CONTRACT_PATH = join(
+  __dirname,
+  "../../../../contracts/soroban-marketplace/src/contract.rs",
+);
+
+/** Rust parameter type -> the ScVal arm the client must encode it as. */
+function rustTypeToScVal(rustType: string): string {
+  const t = rustType.trim();
+  if (t === "Address") return "scvAddress";
+  if (t === "u64") return "scvU64";
+  if (t === "u32") return "scvU32";
+  if (t === "i128") return "scvI128";
+  if (t === "Symbol") return "scvSymbol";
+  if (t === "bool") return "scvBool";
+  if (t.startsWith("Vec<")) return "scvVec";
+  throw new Error(`Unmapped Rust type in contract ABI: ${t}`);
+}
+
+/** Parses `pub fn name(env: Env, a: T, ...)` into [name, type][] excluding `env`. */
+function parseRustSignatures(source: string): Map<string, Array<[string, string]>> {
+  const sigs = new Map<string, Array<[string, string]>>();
+  const re = /pub fn (\w+)\(([\s\S]*?)\)\s*(?:->[^{]+)?\{/g;
+  for (const m of source.matchAll(re)) {
+    const params = m[2]
+      .split(/,\s*(?![^<]*>)/)
+      .map((p) => p.trim())
+      .filter(Boolean)
+      .map((p): [string, string] => {
+        const idx = p.indexOf(":");
+        return [p.slice(0, idx).trim(), p.slice(idx + 1).trim()];
+      })
+      .filter(([name]) => name !== "env");
+    sigs.set(m[1], params);
+  }
+  return sigs;
+}
+
+describe("marketplace ABI conformance (#1366)", () => {
+  const rustSigs = parseRustSignatures(readFileSync(RUST_CONTRACT_PATH, "utf8"));
+
+  let callSpy: jest.SpyInstance;
+  let accountSpy: jest.SpyInstance;
+  let simulateSpy: jest.SpyInstance;
+
+  beforeEach(() => {
+    accountSpy = jest
+      .spyOn(SorobanRpc.Server.prototype, "getAccount")
+      .mockResolvedValue(new Account(SERIALIZE_ARTIST, "1") as never);
+    simulateSpy = jest
+      .spyOn(SorobanRpc.Server.prototype, "simulateTransaction")
+      .mockResolvedValue({ error: "abi-test-stop" } as never);
+    callSpy = jest.spyOn(Contract.prototype, "call");
+  });
+
+  afterEach(() => {
+    callSpy?.mockRestore?.();
+    accountSpy?.mockRestore?.();
+    simulateSpy?.mockRestore?.();
+  });
+
+  const recipients = [{ address: SERIALIZE_ARTIST, percentage: 100 }];
+
+  /** Every marketplace write entry point, invoked with representative inputs. */
+  const entryPoints: Array<[string, () => Promise<unknown>]> = [
+    [
+      "create_listing",
+      () =>
+        createListing(SERIALIZE_ARTIST, 1, DEFAULT_TOKEN.address, SERIALIZE_COLLECTION, 5, 3, recipients),
+    ],
+    [
+      "update_listing",
+      () => updateListing(SERIALIZE_ARTIST, 9, 2, DEFAULT_TOKEN.address, recipients),
+    ],
+    ["buy_artwork", () => buyArtwork(SERIALIZE_BUYER, 42)],
+    ["cancel_listing", () => cancelListing(SERIALIZE_ARTIST, 42)],
+    [
+      "create_auction",
+      () =>
+        createAuction(
+          SERIALIZE_ARTIST,
+          DEFAULT_TOKEN.address,
+          SERIALIZE_COLLECTION,
+          7,
+          1,
+          2,
+          3600,
+          recipients,
+        ),
+    ],
+    ["place_bid", () => placeBid(SERIALIZE_BUYER, 3, 1.5)],
+    ["finalize_auction", () => finalizeAuction(SERIALIZE_BUYER, 3)],
+    ["cancel_auction", () => cancelAuction(SERIALIZE_ARTIST, 3)],
+    ["make_offer", () => makeOffer(SERIALIZE_BUYER, 9, 1, DEFAULT_TOKEN.address)],
+    ["withdraw_offer", () => withdrawOffer(SERIALIZE_BUYER, 4)],
+    ["accept_offer", () => acceptOffer(SERIALIZE_ARTIST, 4)],
+    ["reject_offer", () => rejectOffer(SERIALIZE_ARTIST, 4)],
+  ];
+
+  it.each(entryPoints)(
+    "%s encodes the same arguments, order and ScVal types as the Rust signature",
+    async (method, run) => {
+      const rustParams = rustSigs.get(method);
+      expect(rustParams).toBeDefined();
+
+      await expect(run()).rejects.toThrow();
+      expect(callSpy).toHaveBeenCalledTimes(1);
+      const [calledMethod, ...args] = callSpy.mock.calls[0] as [string, ...xdr.ScVal[]];
+
+      expect(calledMethod).toBe(method);
+      expect(args.map((a) => a.switch().name)).toEqual(
+        rustParams!.map(([, type]) => rustTypeToScVal(type)),
+      );
+    },
+  );
+
+  it("create_auction has 8 args with collection and token_id present", async () => {
+    expect(rustSigs.get("create_auction")!.map(([name]) => name)).toEqual([
+      "creator",
+      "token",
+      "collection",
+      "token_id",
+      "amount",
+      "reserve_price",
+      "duration",
+      "recipients",
+    ]);
+
+    await expect(
+      createAuction(SERIALIZE_ARTIST, DEFAULT_TOKEN.address, SERIALIZE_COLLECTION, 7, 1, 2, 3600, recipients),
+    ).rejects.toThrow();
+    const [, ...args] = callSpy.mock.calls[0] as [string, ...xdr.ScVal[]];
+
+    expect(args).toHaveLength(8);
+    expect(scValToNative(args[2])).toBe(SERIALIZE_COLLECTION); // collection
+    expect(scValToNative(args[3])).toBe(7n); // token_id
+    expect(scValToNative(args[4])).toBe(1n); // amount
+  });
+
+  it("update_listing has 5 args and no metadata bytes", async () => {
+    expect(rustSigs.get("update_listing")!.map(([name]) => name)).toEqual([
+      "artist",
+      "listing_id",
+      "new_price",
+      "new_token",
+      "new_recipients",
+    ]);
+
+    await expect(
+      updateListing(SERIALIZE_ARTIST, 9, 2, DEFAULT_TOKEN.address, recipients),
+    ).rejects.toThrow();
+    const [method, ...args] = callSpy.mock.calls[0] as [string, ...xdr.ScVal[]];
+
+    expect(method).toBe("update_listing");
+    expect(args.map((a) => a.switch().name)).toEqual([
+      "scvAddress",
+      "scvU64",
+      "scvI128",
+      "scvAddress",
+      "scvVec",
+    ]);
+    expect(args.some((a) => a.switch().name === "scvBytes")).toBe(false);
+    expect(scValToNative(args[1])).toBe(9n);
+    expect(scValToNative(args[2])).toBe(20_000_000n);
+    expect(scValToNative(args[3])).toBe(DEFAULT_TOKEN.address);
+  });
+
+  it("the Rust signature parser detects drift (guards the guard)", () => {
+    const sigs = parseRustSignatures(
+      "pub fn demo(env: Env, a: Address, b: Vec<Recipient>, c: u64) -> u64 {",
+    );
+    expect(sigs.get("demo")).toEqual([
+      ["a", "Address"],
+      ["b", "Vec<Recipient>"],
+      ["c", "u64"],
+    ]);
   });
 });

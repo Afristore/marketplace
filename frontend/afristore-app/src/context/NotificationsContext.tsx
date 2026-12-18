@@ -10,40 +10,12 @@ import {
   useEffect,
   useState,
   useCallback,
+  useMemo,
   useRef,
   ReactNode,
 } from "react";
-import {
-  createWalletSSEConnection,
-  WalletEvent,
-  getWalletPreferences,
-} from "@/lib/indexer";
-
-const SETTINGS_KEY = "afristore_settings";
-
-interface SettingsState {
-  priceAlerts: boolean;
-  offerUpdates: boolean;
-  auctionEndings: boolean;
-}
-
-const defaultSettings: SettingsState = {
-  priceAlerts: true,
-  offerUpdates: true,
-  auctionEndings: true,
-};
-
-function loadSettings(): SettingsState {
-  if (typeof window === "undefined") return defaultSettings;
-  try {
-    const stored = localStorage.getItem(SETTINGS_KEY);
-    return stored
-      ? { ...defaultSettings, ...JSON.parse(stored) }
-      : defaultSettings;
-  } catch {
-    return defaultSettings;
-  }
-}
+import { createWalletSSEConnection, WalletEvent } from "@/lib/indexer";
+import { SettingsState, useSettings } from "@/context/SettingsContext";
 
 // ─────────────────────────────────────────────────────────────
 // Read-state persistence (per wallet) via localStorage
@@ -96,7 +68,7 @@ interface NotificationsProviderProps {
  */
 function shouldFilterEvent(
   event: WalletEvent,
-  settings: SettingsState,
+  settings: Pick<SettingsState, "priceAlerts" | "offerUpdates" | "auctionEndings">,
 ): boolean {
   switch (event.type) {
     case "PRICE_ALERT":
@@ -123,7 +95,14 @@ export function NotificationsProvider({
   const [isConnected, setIsConnected] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [settings, setSettings] = useState<SettingsState>(loadSettings);
+  const { settings: allSettings } = useSettings();
+  // Narrow to the notification filters so unrelated settings (theme, language…)
+  // don't tear down and re-open the SSE connection.
+  const { priceAlerts, offerUpdates, auctionEndings } = allSettings;
+  const settings = useMemo(
+    () => ({ priceAlerts, offerUpdates, auctionEndings }),
+    [priceAlerts, offerUpdates, auctionEndings],
+  );
 
   const sseConnectionRef = useRef<{ close: () => void } | null>(null);
 
@@ -171,59 +150,6 @@ export function NotificationsProvider({
       cancelled = true;
     };
   }, [publicKey]);
-
-  // Load preferences from indexer when wallet connects
-  useEffect(() => {
-    if (!publicKey) return;
-
-    let cancelled = false;
-    (async () => {
-      try {
-        const prefs = await getWalletPreferences(publicKey);
-        if (cancelled) return;
-        setSettings((prev) => ({
-          ...prev,
-          ...(typeof prefs.priceAlerts === "boolean"
-            ? { priceAlerts: prefs.priceAlerts }
-            : {}),
-          ...(typeof prefs.offerUpdates === "boolean"
-            ? { offerUpdates: prefs.offerUpdates }
-            : {}),
-          ...(typeof prefs.auctionEndings === "boolean"
-            ? { auctionEndings: prefs.auctionEndings }
-            : {}),
-        }));
-      } catch {
-        // Keep local settings on error
-      }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [publicKey]);
-
-  // Listen for settings changes from the settings page
-  useEffect(() => {
-    const handleStorageChange = (e: StorageEvent) => {
-      if (e.key === SETTINGS_KEY && e.newValue) {
-        try {
-          const newSettings = JSON.parse(e.newValue);
-          setSettings((prev) => ({
-            ...prev,
-            priceAlerts: newSettings.priceAlerts ?? prev.priceAlerts,
-            offerUpdates: newSettings.offerUpdates ?? prev.offerUpdates,
-            auctionEndings: newSettings.auctionEndings ?? prev.auctionEndings,
-          }));
-        } catch {
-          // Ignore parse errors
-        }
-      }
-    };
-
-    window.addEventListener("storage", handleStorageChange);
-    return () => window.removeEventListener("storage", handleStorageChange);
-  }, []);
 
   // Establish SSE connection when wallet is connected
   useEffect(() => {

@@ -450,6 +450,7 @@ export interface WalletPreferences {
   priceAlerts?: boolean;
   offerUpdates?: boolean;
   auctionEndings?: boolean;
+  language?: string;
 }
 
 /**
@@ -481,7 +482,10 @@ export async function getWalletPreferences(
  */
 export async function putWalletPreferences(
   publicKey: string,
-  prefs: Pick<WalletPreferences, "theme" | "currency" | "priceAlerts" | "offerUpdates" | "auctionEndings">,
+  prefs: Pick<
+    WalletPreferences,
+    "theme" | "currency" | "priceAlerts" | "offerUpdates" | "auctionEndings" | "language"
+  >,
 ): Promise<WalletPreferences> {
   if (!isNonEmptyString(publicKey)) return {};
   const url = `${config.indexerUrl}/wallets/${encodeURIComponent(publicKey)}/preferences`;

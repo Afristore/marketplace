@@ -22,7 +22,7 @@ import {
   MAX_LEDGER_WINDOW,
   revertLendingState,
 } from "./event-sync.js";
-import { resolveMetadataCategory } from "./ipfs.js";
+import { resolveListingMetadata } from "./ipfs.js";
 import redis from "./redis.js";
 import { logger } from "./logger.js";
 
@@ -1105,7 +1105,11 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
           }));
 
       const metadataCid = await fetchTokenUri(collection, nftTokenId);
-      const category = await resolveMetadataCategory(metadataCid);
+      const meta = await resolveListingMetadata(metadataCid);
+      const category = meta?.category ?? null;
+      const title = meta?.title ?? null;
+      const description = meta?.description ?? null;
+      const artistName = meta?.artistName ?? null;
 
       await db.listing.upsert({
         where: { listingId },
@@ -1120,6 +1124,9 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
           token,
           metadataCid,
           category,
+          title,
+          description,
+          artistName,
           status: "Active",
           recipients,
           createdAtLedger: ledgerSequence,
@@ -1132,6 +1139,9 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
           nftTokenId,
           metadataCid,
           category,
+          title,
+          description,
+          artistName,
           status: "Active",
           recipients,
           updatedAtLedger: ledgerSequence,
