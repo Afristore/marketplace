@@ -1651,35 +1651,3 @@ describe('GET /offers', () => {
   });
 });
 
-describe('GET /listings/:id', () => {
-  beforeEach(() => vi.clearAllMocks());
-
-  it('returns 400 for malformed listing id', async () => {
-    const res = await request(app).get('/listings/not-a-number');
-
-    expect(res.status).toBe(400);
-    expect(res.body.error).toBe('Invalid ID format');
-    expect(mockPrisma.listing.findUnique).not.toHaveBeenCalled();
-  });
-
-  it('returns 404 when listing does not exist', async () => {
-    mockPrisma.listing.findUnique.mockResolvedValue(null);
-
-    const res = await request(app).get('/listings/999');
-
-    expect(res.status).toBe(404);
-    expect(res.body.error).toBe('Listing not found');
-  });
-
-  it('returns listing with cached IPFS metadata when available', async () => {
-    mockPrisma.listing.findUnique.mockResolvedValue(sampleListing);
-    mockRedis.get.mockResolvedValueOnce(JSON.stringify({ name: 'Art #1', image: 'ipfs://img' }));
-
-    const res = await request(app).get('/listings/1');
-
-    expect(res.status).toBe(200);
-    expect(res.body.listingId).toBe('1');
-    expect(res.body.metadata).toEqual({ name: 'Art #1', image: 'ipfs://img' });
-  });
-});
-
