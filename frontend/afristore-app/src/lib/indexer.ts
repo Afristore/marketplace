@@ -10,6 +10,11 @@ const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_RETRIES = 3;
 const RETRY_DELAY_MS = 500;
 
+/** Rows requested per indexer page; matches the indexer's default limit. */
+const INDEXER_PAGE_SIZE = 100;
+/** The indexer caps `offset` at this value, so paging stops here. */
+const INDEXER_MAX_OFFSET = 10_000;
+
 export interface ActivityEvent {
   id: string;
   type: "PURCHASE" | "LISTED" | "CANCELLED" | "SALE" | "ROYALTY";
@@ -365,18 +370,22 @@ function mapListingHistoryEvent(
 export async function getCollections(
   filter: CollectionFilter = {},
 ): Promise<{ collections: IndexerCollectionRow[]; total: number }> {
-  const params = new URLSearchParams();
-  if (filter.kind) params.set("kind", filter.kind);
-  if (filter.creator) params.set("creator", filter.creator);
-  if (filter.limit != null) params.set("limit", String(filter.limit));
-  if (filter.page != null) params.set("page", String(filter.page));
-  const q = params.toString();
+  const pageSize = filter.limit ?? INDEXER_PAGE_SIZE;
   try {
-    const raw = await fetchWithRetry<unknown>(
-      `/collections${q ? `?${q}` : ""}`,
-    );
-    if (!Array.isArray(raw)) return { collections: [], total: 0 };
-    const collections = raw.filter(isIndexerCollectionRow);
+    // With `page`, return that one page. Without it, page through every row so
+    // callers such as the sitemap still see the full list.
+    const collections: IndexerCollectionRow[] = [];
+    for (let offset = filter.page != null ? (filter.page - 1) * pageSize : 0; ; offset += pageSize) {
+      const params = new URLSearchParams();
+      if (filter.kind) params.set("kind", filter.kind);
+      if (filter.creator) params.set("creator", filter.creator);
+      params.set("limit", String(pageSize));
+      params.set("offset", String(offset));
+      const raw = await fetchWithRetry<unknown>(`/collections?${params.toString()}`);
+      if (!Array.isArray(raw)) break;
+      collections.push(...raw.filter(isIndexerCollectionRow));
+      if (filter.page != null || raw.length < pageSize || offset + pageSize >= INDEXER_MAX_OFFSET) break;
+    }
     return { collections, total: collections.length };
   } catch (e) {
     console.warn(
@@ -708,13 +717,20 @@ export async function fetchAuctions(
     status?: string;
   } = {},
 ): Promise<Auction[]> {
-  const params = new URLSearchParams();
-  if (options.creator) params.set("creator", options.creator);
-  if (options.status) params.set("status", options.status);
-  const q = params.toString();
-  const raw = await fetchWithRetry<unknown>(`/auctions${q ? `?${q}` : ""}`);
-  if (Array.isArray(raw)) return raw.map(normalizeAuction);
-  throw new Error("Invalid response from auction indexer");
+  // The indexer caps each page; page through so callers get every auction.
+  const auctions: Auction[] = [];
+  for (let offset = 0; ; offset += INDEXER_PAGE_SIZE) {
+    const params = new URLSearchParams();
+    if (options.creator) params.set("creator", options.creator);
+    if (options.status) params.set("status", options.status);
+    params.set("limit", String(INDEXER_PAGE_SIZE));
+    params.set("offset", String(offset));
+    const raw = await fetchWithRetry<unknown>(`/auctions?${params.toString()}`);
+    if (!Array.isArray(raw)) throw new Error("Invalid response from auction indexer");
+    auctions.push(...raw.map(normalizeAuction));
+    if (raw.length < INDEXER_PAGE_SIZE || offset + INDEXER_PAGE_SIZE >= INDEXER_MAX_OFFSET) break;
+  }
+  return auctions;
 }
 
 /**
