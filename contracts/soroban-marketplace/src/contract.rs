@@ -799,6 +799,9 @@ impl MarketplaceContract {
         if amount <= 0 {
             panic_with_error!(&env, MarketplaceError::InsufficientOfferAmount);
         }
+        if !Self::is_token_whitelisted(&env, &token) {
+            panic_with_error!(&env, MarketplaceError::Unauthorized);
+        }
         TokenClient::new(&env, &token).transfer(&offerer, env.current_contract_address(), &amount);
         let offer_id = increment_offer_count(&env);
         save_offer(

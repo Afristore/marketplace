@@ -42,12 +42,17 @@ pub struct CollateralAddedData {
 }
 
 /// Data emitted when a borrower voluntarily returns the NFT and closes the position.
+///
+/// All monetary fields are token units (same as `PositionLiquidatedData`), not USD.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PositionReturnedData {
     pub position_id: u64,
+    /// Token units paid to the lender (principal + accrued interest).
     pub interest_paid: i128,
+    /// Token units paid to the platform fee receiver.
     pub platform_fee: i128,
+    /// Remaining collateral returned to the borrower.
     pub borrower_refund: i128,
 }
 

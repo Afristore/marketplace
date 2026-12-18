@@ -1859,8 +1859,8 @@ fn test_e2e_voluntary_return() {
         emit_position_returned(
             &env,
             position_id,
-            result.accrued_interest_usd,
-            result.platform_fee_usd,
+            result.lender_payout,
+            result.platform_payout,
             result.borrower_rem,
         );
     });

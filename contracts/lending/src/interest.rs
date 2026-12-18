@@ -1,5 +1,11 @@
 use crate::types::Position;
 
+/// Maximum loan duration accepted by `create_listing` (10 years).
+pub const MAX_DURATION_DAYS: u32 = 3_650;
+
+/// Maximum monthly interest rate in basis points (100% = 10_000 bps).
+pub const MAX_MONTHLY_INTEREST_BPS: u32 = 10_000;
+
 /// Compute accrued interest in USD (7-decimal fixed-point) for a position.
 ///
 /// Algorithm (per-month schedule):
@@ -42,19 +48,42 @@ pub fn accrued_interest_usd(position: &Position, now: u64) -> i128 {
     for m in 0..scheduled_months {
         let idx = m as u32;
         let rate = schedule.get(idx).unwrap() as i128;
-        total += price * rate / 10_000;
+        let month_interest = price
+            .checked_mul(rate)
+            .and_then(|v| v.checked_div(10_000))
+            .unwrap_or_else(|| panic!("interest overflow"));
+        total = total
+            .checked_add(month_interest)
+            .unwrap_or_else(|| panic!("interest overflow"));
     }
     let repeated_months = full_months - scheduled_months;
     if repeated_months > 0 {
         let last_rate = schedule.get((len - 1) as u32).unwrap() as i128;
-        total += (price * last_rate / 10_000) * (repeated_months as i128);
+        let per_month = price
+            .checked_mul(last_rate)
+            .and_then(|v| v.checked_div(10_000))
+            .unwrap_or_else(|| panic!("interest overflow"));
+        let repeated = per_month
+            .checked_mul(repeated_months as i128)
+            .unwrap_or_else(|| panic!("interest overflow"));
+        total = total
+            .checked_add(repeated)
+            .unwrap_or_else(|| panic!("interest overflow"));
     }
 
     // Partial month pro-rated linearly.
     if partial_days > 0 {
         let idx = full_months.min(len - 1) as u32;
         let partial_rate = schedule.get(idx).unwrap() as i128;
-        total += price * partial_rate / 10_000 * (partial_days as i128) / 30;
+        let partial = price
+            .checked_mul(partial_rate)
+            .and_then(|v| v.checked_div(10_000))
+            .and_then(|v| v.checked_mul(partial_days as i128))
+            .and_then(|v| v.checked_div(30))
+            .unwrap_or_else(|| panic!("interest overflow"));
+        total = total
+            .checked_add(partial)
+            .unwrap_or_else(|| panic!("interest overflow"));
     }
 
     total
