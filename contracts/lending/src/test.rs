@@ -4062,3 +4062,117 @@ fn test_admin_set_oracle_non_admin_panics() {
     env.set_auths(&[]);
     client.admin_set_oracle(&Address::generate(&env));
 }
+
+// ── Collateral token decimals (#1421) ────────────────────────────────────────
+
+/// Minimal token stub that only reports a configurable `decimals()` value.
+#[contract]
+pub struct MockDecimalsToken;
+
+#[contractimpl]
+impl MockDecimalsToken {
+    pub fn __constructor(env: Env, decimals: u32) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("dec"), &decimals);
+    }
+
+    pub fn decimals(env: Env) -> u32 {
+        env.storage().instance().get(&symbol_short!("dec")).unwrap()
+    }
+}
+
+fn whitelist_token_with_decimals(decimals: u32) {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    seed_config(&env, &contract_id, &admin);
+
+    let currency = env.register(MockDecimalsToken, (decimals,));
+    client.whitelist_currency(&currency, &Symbol::new(&env, "TOKEN"));
+
+    env.as_contract(&contract_id, || {
+        assert!(crate::storage::is_currency_whitelisted(&env, &currency));
+    });
+}
+
+#[test]
+fn test_whitelist_currency_accepts_seven_decimal_token() {
+    whitelist_token_with_decimals(oracle::DECIMALS);
+}
+
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_whitelist_currency_rejects_six_decimal_token() {
+    whitelist_token_with_decimals(6);
+}
+
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_whitelist_currency_rejects_eighteen_decimal_token() {
+    whitelist_token_with_decimals(18);
+}
+
+/// A currency that reached the whitelist without the decimals check (e.g.
+/// before this fix was deployed) still cannot be borrowed against.
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_borrow_rejects_legacy_whitelisted_non_seven_decimal_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 2000);
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let oracle_address = create_default_oracle(&env);
+    let (nft_token, _) = create_nft(&env, &admin);
+    let currency = env.register(MockDecimalsToken, (6u32,));
+
+    env.as_contract(&contract_id, || {
+        set_config(
+            &env,
+            &PlatformConfig {
+                admin: admin.clone(),
+                fee_receiver: admin.clone(),
+                platform_fee_bps: 100,
+                liquidator_fee_bps: 500,
+                min_buffer_bps: 12000,
+                max_buffer_bps: 20000,
+                min_liq_threshold_bps: 11000,
+                max_liq_threshold_bps: 15000,
+                oracle_address: oracle_address.clone(),
+                max_price_staleness_secs: 3600,
+            },
+        );
+        // Written straight to storage, bypassing `whitelist_currency`.
+        set_currency_symbol(&env, &currency, &Symbol::new(&env, "USDC"));
+        set_listing(
+            &env,
+            1,
+            &Listing {
+                id: 1,
+                lender: lender.clone(),
+                nft_contract: nft_token.address.clone(),
+                token_id: 1,
+                declared_price_usd: 100_000_000,
+                interest_schedule_bps: vec![&env, 100],
+                max_duration_days: 30,
+                min_collateral_buffer_bps: 12000,
+                liquidation_threshold_bps: 11000,
+                status: ListingStatus::Open,
+                created_at: 1000,
+            },
+        );
+    });
+
+    // 120 "units" at 6 decimals is only 12 units at the assumed 7 decimals;
+    // the call must be rejected outright rather than mispriced.
+    client.borrow(&1, &borrower, &currency, &120_000_000);
+}

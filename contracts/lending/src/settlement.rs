@@ -5,8 +5,10 @@ use crate::oracle;
 use crate::types::{PlatformConfig, Position, SettleResult};
 
 // All USD amounts use 7-decimal fixed-point (e.g. 1 USD = 10_000_000).
-// Token amounts also use 7-decimal fixed-point to match oracle prices.
-const DECIMALS: i128 = 10_000_000; // 1e7
+// Token amounts also use 7-decimal fixed-point to match oracle prices; this is
+// guaranteed by `oracle::require_supported_decimals`, which rejects any
+// collateral currency whose `decimals()` is not `oracle::DECIMALS`.
+const DECIMALS: i128 = oracle::DECIMAL_SCALE; // 1e7
 
 /// Convert a USD amount (7 decimals) to token units (7 decimals) given an
 /// oracle price (USD per 1 token, 7 decimals).

@@ -1,4 +1,4 @@
-use soroban_sdk::{contractclient, contracttype, Address, Env};
+use soroban_sdk::{contractclient, contracttype, token, Address, Env};
 
 /// Default maximum allowed staleness for an oracle price quote (5 minutes).
 pub const DEFAULT_MAX_STALENESS_SECS: u64 = 300;
@@ -13,6 +13,21 @@ pub const DECIMALS: u32 = 7;
 
 /// Scaling factor for 7-decimal fixed-point math (10^7).
 pub const DECIMAL_SCALE: i128 = 10_000_000;
+
+/// Panics unless the token at `currency` uses exactly `DECIMALS` (7) decimal
+/// places.
+///
+/// Every conversion between token units and USD (`collateral_to_usd`,
+/// `usd_to_collateral` and the settlement waterfall) scales by
+/// `DECIMAL_SCALE`, i.e. it assumes 7-decimal token amounts. A 6- or
+/// 18-decimal token would be mispriced by orders of magnitude, so such a
+/// token must never be accepted as collateral.
+pub fn require_supported_decimals(env: &Env, currency: &Address) {
+    let decimals = token::Client::new(env, currency).decimals();
+    if decimals != DECIMALS {
+        panic!("Unsupported token decimals: collateral currency must use 7 decimals");
+    }
+}
 
 /// Price quote returned by the Reflector Oracle smart contract.
 #[contracttype]
