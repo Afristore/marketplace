@@ -18,6 +18,7 @@ import {
   Offer,
   Listing,
 } from "@/lib/contract";
+import { fetchOffers } from "@/lib/indexer";
 import { getReadableErrorMessage } from "@/lib/errors";
 import { useTransientErrorToast } from "./useTransientErrorToast";
 
@@ -41,6 +42,21 @@ export function useOffererOffers(publicKey: string | null) {
     setIsLoading(true);
     setError(null);
     try {
+      try {
+        const { offers: indexed } = await fetchOffers({
+          offerer: publicKey,
+          limit: 100,
+        });
+        const enriched: OffererOffer[] = indexed.map((o) => ({
+          ...o,
+          listing: o.listing ?? undefined,
+        }));
+        setOffers(enriched.sort((a, b) => b.created_at - a.created_at));
+        return;
+      } catch {
+        // Indexer unavailable — fall back to on-chain contract queries
+      }
+
       const ids = await getOffererOffers(publicKey);
       const resolved = await Promise.all(ids.map((id) => getOffer(id)));
 
@@ -123,6 +139,45 @@ export function useIncomingOffers(ownerPublicKey: string | null) {
     setIsLoading(true);
     setError(null);
     try {
+      try {
+        const { offers: indexed } = await fetchOffers({
+          owner: ownerPublicKey,
+          limit: 100,
+        });
+        const groups = new Map<number, { listing: Listing; offers: Offer[] }>();
+        for (const item of indexed) {
+          if (!item.listing || item.listing.status !== "Active") continue;
+          const existing = groups.get(item.listing.listing_id);
+          if (existing) {
+            existing.offers.push(item);
+          } else {
+            groups.set(item.listing.listing_id, {
+              listing: item.listing,
+              offers: [item],
+            });
+          }
+        }
+        const grouped = Array.from(groups.values()).map((group) => ({
+          listing: group.listing,
+          offers: [...group.offers].sort((a, b) => {
+            if (a.status === "Pending" && b.status !== "Pending") return -1;
+            if (a.status !== "Pending" && b.status === "Pending") return 1;
+            return b.created_at - a.created_at;
+          }),
+        }));
+        grouped.sort((a, b) => {
+          const aPending = a.offers.some((o) => o.status === "Pending");
+          const bPending = b.offers.some((o) => o.status === "Pending");
+          if (aPending && !bPending) return -1;
+          if (!aPending && bPending) return 1;
+          return b.listing.listing_id - a.listing.listing_id;
+        });
+        setOffersByListing(grouped);
+        return;
+      } catch {
+        // Indexer unavailable — fall back to on-chain contract queries
+      }
+
       const listingIds = await getArtistListings(ownerPublicKey);
       const listings = await Promise.all(
         listingIds.map((id) => getListing(id)),

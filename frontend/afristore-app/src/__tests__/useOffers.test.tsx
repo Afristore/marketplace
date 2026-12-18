@@ -16,6 +16,11 @@ const mockWithdrawOffer = jest.fn();
 const mockAcceptOffer = jest.fn();
 const mockRejectOffer = jest.fn();
 const mockMakeOffer = jest.fn();
+const mockFetchOffers = jest.fn();
+
+jest.mock("@/lib/indexer", () => ({
+  fetchOffers: (...args: unknown[]) => mockFetchOffers(...args),
+}));
 
 jest.mock("@/lib/contract", () => ({
   getOffer: (...args: unknown[]) => mockGetOffer(...args),
@@ -72,7 +77,10 @@ function makeListing(id: number) {
 // ── useOffererOffers ──────────────────────────────────────────────────────────
 
 describe("useOffererOffers", () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFetchOffers.mockRejectedValue(new Error("Indexer unavailable"));
+  });
 
   it("does nothing when publicKey is null", () => {
     function Comp() {
@@ -104,6 +112,27 @@ describe("useOffererOffers", () => {
     await waitFor(() =>
       expect(screen.getByTestId("count").textContent).toBe("2"),
     );
+  });
+
+  it("loads offers via single indexer request when available", async () => {
+    mockFetchOffers.mockResolvedValueOnce({
+      offers: [{ ...makeOffer(10), listing: makeListing(1) }],
+      total: 1,
+    });
+
+    function Comp() {
+      const { offers } = useOffererOffers("GOFFERER");
+      return <span data-testid="count">{offers.length}</span>;
+    }
+    render(<Comp />);
+    await waitFor(() =>
+      expect(screen.getByTestId("count").textContent).toBe("1"),
+    );
+    expect(mockFetchOffers).toHaveBeenCalledWith({
+      offerer: "GOFFERER",
+      limit: 100,
+    });
+    expect(mockGetOffererOffers).not.toHaveBeenCalled();
   });
 
   it("sets error when fetch fails", async () => {
@@ -160,7 +189,10 @@ describe("useListingOffers", () => {
 // ── useIncomingOffers ─────────────────────────────────────────────────────────
 
 describe("useIncomingOffers", () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFetchOffers.mockRejectedValue(new Error("Indexer unavailable"));
+  });
 
   it("does nothing when ownerPublicKey is null", () => {
     function Comp() {

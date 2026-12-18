@@ -7,9 +7,10 @@ use crate::interest::accrued_interest_usd;
 use crate::oracle;
 use crate::settlement::settle;
 use crate::storage::{
-    extend_instance_ttl, get_config, get_currency_symbol, get_listing, get_position, has_config,
-    is_currency_whitelisted, next_listing_id, next_position_id, remove_listing, set_config,
-    set_currency_symbol, set_listing, set_position,
+    extend_instance_ttl, get_config, get_currency_symbol, get_listing, get_pending_admin,
+    get_position, has_config, is_currency_whitelisted, next_listing_id, next_position_id,
+    remove_currency_symbol, remove_listing, remove_pending_admin, set_config, set_currency_symbol,
+    set_listing, set_pending_admin, set_position,
 };
 use crate::types::{Listing, ListingStatus, PlatformConfig, Position, PositionStatus};
 
@@ -179,6 +180,70 @@ impl LendingContract {
 
         let _ = token::Client::new(&env, &currency).decimals();
         set_currency_symbol(&env, &currency, &reflector_asset);
+    }
+
+    /// Admin-only: remove a currency from the collateral whitelist.
+    /// Existing positions using this currency can still be returned or liquidated.
+    pub fn admin_remove_currency(env: Env, currency: Address) {
+        extend_instance_ttl(&env);
+
+        let config = crate::storage::get_config(&env);
+        config.admin.require_auth();
+
+        if !crate::storage::is_currency_whitelisted(&env, &currency) {
+            panic!("Currency is not whitelisted");
+        }
+
+        remove_currency_symbol(&env, &currency);
+    }
+
+    /// Admin-only: rotate the Reflector oracle contract address.
+    pub fn admin_set_oracle(env: Env, oracle_address: Address) {
+        let mut config = crate::storage::get_config(&env);
+        config.admin.require_auth();
+
+        config.oracle_address = oracle_address;
+        set_config(&env, &config);
+    }
+
+    /// Admin-only: update the platform fee receiver address.
+    pub fn admin_set_fee_receiver(env: Env, fee_receiver: Address) {
+        let mut config = crate::storage::get_config(&env);
+        config.admin.require_auth();
+
+        config.fee_receiver = fee_receiver;
+        set_config(&env, &config);
+    }
+
+    /// Admin-only: update the maximum allowed oracle price staleness window (in seconds).
+    pub fn admin_set_staleness_window(env: Env, max_price_staleness_secs: u64) {
+        let mut config = crate::storage::get_config(&env);
+        config.admin.require_auth();
+
+        oracle::validate_staleness_window(max_price_staleness_secs);
+
+        config.max_price_staleness_secs = max_price_staleness_secs;
+        set_config(&env, &config);
+    }
+
+    /// Admin-only (step 1 of 2): nominate a new admin address.
+    /// The nominee must call `accept_admin()` to complete the transfer.
+    pub fn transfer_admin(env: Env, new_admin: Address) {
+        let config = crate::storage::get_config(&env);
+        config.admin.require_auth();
+
+        set_pending_admin(&env, &new_admin);
+    }
+
+    /// Step 2 of 2: pending admin accepts the admin role.
+    pub fn accept_admin(env: Env) {
+        let pending = get_pending_admin(&env).unwrap_or_else(|| panic!("No pending admin"));
+        pending.require_auth();
+
+        let mut config = crate::storage::get_config(&env);
+        config.admin = pending;
+        set_config(&env, &config);
+        remove_pending_admin(&env);
     }
 
     // ── Listings ──────────────────────────────────────────────────────────────
@@ -531,5 +596,45 @@ impl LendingContract {
         } else {
             10_000
         }
+    }
+
+    // ── Read-only views ───────────────────────────────────────────────────────
+
+    /// Return the current platform configuration.
+    pub fn get_config(env: Env) -> PlatformConfig {
+        extend_instance_ttl(&env);
+        crate::storage::get_config(&env)
+    }
+
+    /// Return a listing by its ID.
+    pub fn get_listing(env: Env, listing_id: u64) -> Listing {
+        extend_instance_ttl(&env);
+        crate::storage::get_listing(&env, listing_id)
+    }
+
+    /// Return a position by its ID.
+    pub fn get_position(env: Env, position_id: u64) -> Position {
+        extend_instance_ttl(&env);
+        crate::storage::get_position(&env, position_id)
+    }
+
+    /// Return whether `currency` is currently whitelisted as collateral.
+    pub fn is_currency_whitelisted(env: Env, currency: Address) -> bool {
+        extend_instance_ttl(&env);
+        crate::storage::is_currency_whitelisted(&env, &currency)
+    }
+
+    /// Return the Reflector oracle asset symbol mapped to a whitelisted `currency`.
+    pub fn get_currency_symbol(env: Env, currency: Address) -> Symbol {
+        extend_instance_ttl(&env);
+        crate::storage::get_currency_symbol(&env, &currency)
+    }
+
+    /// Return the accrued interest in USD (7-decimal fixed-point) for a position
+    /// at the current ledger timestamp.
+    pub fn get_accrued_interest(env: Env, position_id: u64) -> i128 {
+        extend_instance_ttl(&env);
+        let position = crate::storage::get_position(&env, position_id);
+        accrued_interest_usd(&position, env.ledger().timestamp())
     }
 }

@@ -38,6 +38,10 @@ const mockPrisma = vi.hoisted(() => {
       aggregate: vi.fn(),
       count: vi.fn(),
     },
+    offer: {
+      findMany: vi.fn(),
+      count: vi.fn(),
+    },
     // Array form: Promise.all(ops). Interactive form: callback(prisma).
     $transaction: vi.fn(async (arg: unknown) => {
       if (typeof arg === 'function') {
@@ -1563,6 +1567,87 @@ describe('GET /lending/positions/:borrower — transactional consistency', () =>
 
     expect(res.status).toBe(500);
     expect(res.body.error).toBe('Failed to fetch lending positions');
+  });
+});
+
+describe('GET /offers', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('filters by offerer and status with pagination and enriches with listing summary', async () => {
+    const sampleOffer = {
+      offerId: 10n,
+      listingId: 1n,
+      offerer: 'GOFFERER',
+      amount: '5000000.0000000',
+      token: 'CTOKEN',
+      status: 'Pending',
+      createdAtLedger: 100,
+      updatedAtLedger: 105,
+    };
+    mockPrisma.offer.findMany.mockResolvedValue([sampleOffer]);
+    mockPrisma.offer.count.mockResolvedValue(1);
+    mockPrisma.listing.findMany.mockResolvedValue([sampleListing]);
+
+    const res = await request(app).get('/offers?offerer=GOFFERER&status=Pending&limit=10&offset=5');
+
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(1);
+    expect(res.body.offers).toHaveLength(1);
+    expect(res.body.offers[0].offerId).toBe('10');
+    expect(res.body.offers[0].listing.listing_id).toBe('1');
+    expect(mockPrisma.offer.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { offerer: 'GOFFERER', status: 'Pending' },
+      take: 10,
+      skip: 5,
+    }));
+  });
+
+  it('filters by owner via Listing join and returns offers with listing summary', async () => {
+    mockPrisma.listing.findMany.mockResolvedValue([sampleListing]);
+    mockPrisma.offer.findMany.mockResolvedValue([
+      {
+        offerId: 11n,
+        listingId: 1n,
+        offerer: 'GBUYER',
+        amount: '8000000.0000000',
+        token: 'CTOKEN',
+        status: 'Pending',
+        createdAtLedger: 110,
+        updatedAtLedger: 110,
+      },
+    ]);
+    mockPrisma.offer.count.mockResolvedValue(1);
+
+    const res = await request(app).get('/offers?owner=GABC123');
+
+    expect(res.status).toBe(200);
+    expect(res.body.total).toBe(1);
+    expect(res.body.offers[0].listing.artist).toBe('GABC123');
+    expect(mockPrisma.listing.findMany).toHaveBeenCalledWith({
+      where: {
+        OR: [{ owner: 'GABC123' }, { owner: null, artist: 'GABC123' }],
+      },
+    });
+    expect(mockPrisma.offer.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { listingId: { in: [1n] } },
+    }));
+  });
+
+  it('returns empty offers and total 0 when owner has no listings', async () => {
+    mockPrisma.listing.findMany.mockResolvedValue([]);
+
+    const res = await request(app).get('/offers?owner=GNONE');
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ offers: [], total: 0 });
+    expect(mockPrisma.offer.findMany).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 for invalid listing_id format', async () => {
+    const res = await request(app).get('/offers?listing_id=abc');
+
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('Invalid listing_id format');
   });
 });
 
