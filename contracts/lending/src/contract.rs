@@ -3,7 +3,7 @@
 use soroban_sdk::{contract, contractclient, contractimpl, token, Address, Env, Symbol};
 
 use crate::events;
-use crate::interest::accrued_interest_usd;
+use crate::interest::{self, accrued_interest_usd};
 use crate::oracle;
 use crate::settlement::settle;
 use crate::storage::{
@@ -273,6 +273,19 @@ impl LendingContract {
         if max_duration_days == 0 {
             panic!("max_duration_days must be greater than zero");
         }
+        if max_duration_days > interest::MAX_DURATION_DAYS {
+            panic!("max_duration_days exceeds maximum allowed");
+        }
+        for i in 0..interest_schedule_bps.len() {
+            let rate = interest_schedule_bps.get(i).unwrap();
+            if rate > interest::MAX_MONTHLY_INTEREST_BPS {
+                panic!("interest_schedule_bps entry exceeds maximum allowed");
+            }
+        }
+        // Reject durations that would overflow when converted to seconds.
+        let _ = (max_duration_days as u64)
+            .checked_mul(86_400)
+            .unwrap_or_else(|| panic!("max_duration_secs overflow"));
 
         let config = get_config(&env);
         if min_collateral_buffer_bps < config.min_buffer_bps
@@ -349,7 +362,7 @@ impl LendingContract {
     ) -> u64 {
         borrower.require_auth();
 
-        let mut listing = get_listing(&env, listing_id);
+        let listing = get_listing(&env, listing_id);
 
         if listing.status != ListingStatus::Open {
             panic!("Listing is not Open");
@@ -396,11 +409,13 @@ impl LendingContract {
             &(listing.token_id as u64),
         );
 
-        listing.status = ListingStatus::Filled;
-        set_listing(&env, listing_id, &listing);
+        // Listing is consumed by the borrow — delete it directly (no redundant Filled write).
         remove_listing(&env, listing_id);
 
         let position_id = next_position_id(&env);
+        let max_duration_secs = (listing.max_duration_days as u64)
+            .checked_mul(86_400)
+            .unwrap_or_else(|| panic!("max_duration_secs overflow"));
         let position = Position {
             id: position_id,
             listing_id,
@@ -414,7 +429,7 @@ impl LendingContract {
             interest_schedule_bps: listing.interest_schedule_bps.clone(),
             liquidation_threshold_bps: listing.liquidation_threshold_bps,
             start_time: env.ledger().timestamp(),
-            max_duration_secs: (listing.max_duration_days as u64) * 86400,
+            max_duration_secs,
             status: PositionStatus::Active,
         };
 
@@ -443,7 +458,10 @@ impl LendingContract {
         }
 
         let now = env.ledger().timestamp();
-        let deadline = position.start_time + position.max_duration_secs;
+        let deadline = position
+            .start_time
+            .checked_add(position.max_duration_secs)
+            .unwrap_or_else(|| panic!("loan deadline overflow"));
         if now > deadline {
             panic!("Loan term has expired; use liquidate()");
         }
@@ -469,11 +487,12 @@ impl LendingContract {
         position.status = PositionStatus::Returned;
         set_position(&env, position_id, &position);
 
+        // Emit token-unit payouts for consistency with PositionLiquidatedData.
         events::emit_position_returned(
             &env,
             position_id,
-            result.accrued_interest_usd,
-            result.platform_fee_usd,
+            result.lender_payout,
+            result.platform_payout,
             result.borrower_rem,
         );
     }
@@ -515,6 +534,7 @@ impl LendingContract {
 
     /// Permissionless settlement for unhealthy or expired positions.
     pub fn liquidate(env: Env, position_id: u64, liquidator: Address) {
+        extend_instance_ttl(&env);
         liquidator.require_auth();
 
         let mut position = get_position(&env, position_id);
@@ -526,7 +546,11 @@ impl LendingContract {
         let now = env.ledger().timestamp();
         let config = get_config(&env);
 
-        let is_expired = now > position.start_time + position.max_duration_secs;
+        let deadline = position
+            .start_time
+            .checked_add(position.max_duration_secs)
+            .unwrap_or(u64::MAX);
+        let is_expired = now > deadline;
 
         let is_unhealthy = if !is_expired {
             let oracle_price = oracle::get_price_with_staleness(
