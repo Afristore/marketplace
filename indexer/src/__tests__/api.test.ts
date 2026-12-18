@@ -24,6 +24,7 @@ const mockPrisma = vi.hoisted(() => {
     collection: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      count: vi.fn(),
     },
     userPreferences: {
       findUnique: vi.fn(),

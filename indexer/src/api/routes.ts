@@ -801,7 +801,7 @@ router.get('/wallets/:address/preferences', async (req: Request, res: Response) 
 // PUT /wallets/:address/preferences — update user settings
 router.put('/wallets/:address/preferences', async (req: Request, res: Response) => {
     const address = req.params.address as string;
-    const { theme, currency, priceAlerts, language } = req.body || {};
+    const { theme, currency, priceAlerts, offerUpdates, auctionEndings, language } = req.body || {};
     try {
         const preferences = await prisma.userPreferences.upsert({
             where: { walletAddress: address },
@@ -809,6 +809,8 @@ router.put('/wallets/:address/preferences', async (req: Request, res: Response) 
                 theme: theme !== undefined ? String(theme) : undefined, 
                 currency: currency !== undefined ? String(currency) : undefined, 
                 priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : undefined,
+                offerUpdates: offerUpdates !== undefined ? Boolean(offerUpdates) : undefined,
+                auctionEndings: auctionEndings !== undefined ? Boolean(auctionEndings) : undefined,
                 language: language !== undefined ? String(language) : undefined,
             },
             create: { 
@@ -816,6 +818,8 @@ router.put('/wallets/:address/preferences', async (req: Request, res: Response) 
                 theme: theme !== undefined ? String(theme) : "dark", 
                 currency: currency !== undefined ? String(currency) : "XLM", 
                 priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : false,
+                offerUpdates: offerUpdates !== undefined ? Boolean(offerUpdates) : true,
+                auctionEndings: auctionEndings !== undefined ? Boolean(auctionEndings) : true,
                 language: language !== undefined ? String(language) : "en",
             },
         });
