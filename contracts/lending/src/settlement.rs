@@ -44,6 +44,13 @@ fn usd_to_token_amount(usd_amount: i128, oracle_price: i128) -> i128 {
 ///   liquidator_payout  = usd_to_token(liquidator_fee_usd, price)
 ///   borrower_rem       = collateral_amount - debit_tokens   // clamped to 0
 ///
+/// Payout priority when collateral is insufficient (underwater position):
+///   1. lender_payout      (principal + accrued interest)
+///   2. liquidator_payout  (liquidation incentive)
+///   3. platform_payout    (protocol fee, waived first)
+///
+/// The lender must never be subordinated to protocol or liquidator fees.
+///
 /// Does NOT transfer the NFT — by design the NFT stays with the borrower
 /// (or was already returned before this call).
 pub fn settle(
@@ -90,8 +97,9 @@ pub fn settle(
     let available_collateral = position.collateral_amount;
 
     // Cap total payouts to position.collateral_amount.
-    // If the loan is underwater (collateral < total debit), prorate lender,
-    // platform, and liquidator payouts without exceeding the position's deposited collateral.
+    // If the loan is underwater (collateral < total debit), pay the lender's
+    // principal + interest first, then the liquidator incentive, and only then
+    // the platform fee. The platform fee is the first to be waived/reduced.
     let (lender_payout, liquidator_payout, platform_payout) = {
         let total_requested =
             requested_lender_payout + requested_liquidator_payout + requested_platform_payout;
@@ -102,18 +110,13 @@ pub fn settle(
                 requested_platform_payout,
             )
         } else {
-            let actual_platform = requested_platform_payout
-                .checked_mul(available_collateral)
-                .and_then(|v| v.checked_div(total_requested))
-                .unwrap_or(0);
+            let actual_lender = core::cmp::min(requested_lender_payout, available_collateral);
+            let after_lender = available_collateral - actual_lender;
 
-            let actual_liquidator = requested_liquidator_payout
-                .checked_mul(available_collateral)
-                .and_then(|v| v.checked_div(total_requested))
-                .unwrap_or(0);
+            let actual_liquidator = core::cmp::min(requested_liquidator_payout, after_lender);
+            let after_liquidator = after_lender - actual_liquidator;
 
-            let rem = available_collateral.saturating_sub(actual_platform + actual_liquidator);
-            let actual_lender = core::cmp::min(requested_lender_payout, rem);
+            let actual_platform = core::cmp::min(requested_platform_payout, after_liquidator);
 
             (actual_lender, actual_liquidator, actual_platform)
         }
