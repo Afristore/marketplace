@@ -5,6 +5,9 @@
 "use client";
 
 import { useState } from "react";
+import { formatDisplayPrice, type DisplayRates } from "@/lib/displayPrice";
+import { fetchXlmUsdRate } from "@/lib/xlmRate";
+import { useOptionalSettings } from "@/context/SettingsContext";
 import Image from "next/image";
 import Link from "next/link";
 import { Listing, stroopsToXlm } from "@/lib/contract";
@@ -36,6 +39,18 @@ function formatPrice(stroops: bigint): string {
 
 export function ListingCard({ listing, onPurchased }: ListingCardProps) {
   const { publicKey, status } = useWalletContext();
+  const currency = useOptionalSettings()?.settings.currency ?? "XLM";
+  const [rates, setRates] = useState<DisplayRates | undefined>();
+  useEffect(() => {
+    if (currency === "XLM") return;
+    let cancelled = false;
+    fetchXlmUsdRate()
+      .then((xlmUsd) => !cancelled && setRates({ xlmUsd }))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [currency]);
   const { buy, isBuying, error: buyError } = useBuyArtwork(publicKey);
 
   const [metadata, setMetadata] = useState<ArtworkMetadata | null>(null);
@@ -146,7 +161,7 @@ export function ListingCard({ listing, onPurchased }: ListingCardProps) {
             <div className="flex items-center gap-1.5 text-brand-600">
               <Tag size={14} />
               <span className="text-lg font-bold">
-                {formatPrice(listing.price)} XLM
+                {currency === "XLM" ? `${formatPrice(listing.price)} XLM` : formatDisplayPrice(listing.price, currency, rates)}
               </span>
               {listing.amount > 1 && (
                 <span
