@@ -185,6 +185,11 @@ export function SettingsProvider({
   );
 }
 
+/** Like `useSettings`, but returns null outside a provider (for shared components). */
+export function useOptionalSettings(): SettingsContextValue | null {
+  return useContext(SettingsContext);
+}
+
 export function useSettings(): SettingsContextValue {
   const ctx = useContext(SettingsContext);
   if (!ctx) {
