@@ -924,6 +924,53 @@ fn test_settle_liquidation_full_collateral_consumed() {
 }
 
 #[test]
+fn test_settle_underwater_reduces_platform_fee_last() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 86400 * 30);
+
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let liquidator_addr = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let oracle = create_default_oracle(&env);
+    let admin = Address::generate(&env);
+
+    let (col_token, col_admin) = create_token(&env, &admin);
+    let contract_id = env.register(LendingContract, ());
+
+    // Total requested is 116.6M (110M lender + 5.5M liquidator + 1.1M platform),
+    // but only 116M is available. Lender and liquidator are made whole and the
+    // platform fee absorbs the entire shortfall (1.1M -> 0.5M).
+    col_admin.mint(&contract_id, &116_000_000);
+
+    let config = make_config(&env, fee_receiver.clone(), oracle.clone());
+    let position = make_position(
+        &env,
+        lender.clone(),
+        borrower.clone(),
+        col_token.address.clone(),
+        116_000_000,
+    );
+
+    let result = env.as_contract(&contract_id, || {
+        settle(&env, &position, Some(liquidator_addr.clone()), &config)
+    });
+
+    assert_eq!(result.lender_payout, 110_000_000);
+    assert_eq!(result.liquidator_payout, 5_500_000);
+    assert_eq!(result.platform_payout, 500_000);
+    assert_eq!(result.debit_tokens, 116_000_000);
+    assert_eq!(result.borrower_rem, 0);
+
+    assert_eq!(col_token.balance(&lender), 110_000_000);
+    assert_eq!(col_token.balance(&fee_receiver), 500_000);
+    assert_eq!(col_token.balance(&liquidator_addr), 5_500_000);
+    assert_eq!(col_token.balance(&borrower), 0);
+    assert_eq!(col_token.balance(&contract_id), 0);
+}
+
+#[test]
 fn test_settle_zero_interest_zero_liquidator_fee() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1377,9 +1424,11 @@ fn test_liquidate_unhealthy_position() {
     });
 
     assert_eq!(nft_token.balance(&borrower), nft_borrower_before);
-    assert!(col_token.balance(&liquidator) > 0);
-    assert!(col_token.balance(&lender) > 0);
-    assert!(col_token.balance(&fee_receiver) > 0);
+    // Collateral (105) covers the 100 principal and the 5 liquidator fee, but
+    // not the 1 platform fee, which is waived first.
+    assert_eq!(col_token.balance(&lender), 100_000_000);
+    assert_eq!(col_token.balance(&liquidator), 5_000_000);
+    assert_eq!(col_token.balance(&fee_receiver), 0);
 }
 
 // ─── Admin parameter update tests ────────────────────────────────────────────
@@ -3762,15 +3811,16 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
     });
 
     // Payout assertions:
-    // With prorating, all three parties receive a positive proportion of available collateral,
-    // and the total sum transferred out is exactly the 50_000_000 collateral of this position.
+    // The lender's principal + interest is prioritized: the entire 50_000_000
+    // collateral goes to the lender, and both fees are waived. The total
+    // transferred out is exactly this position's collateral.
     let lender_bal = col_token.balance(&lender);
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
 
-    assert!(lender_bal > 0);
-    assert!(liq_bal > 0);
-    assert!(fee_bal > 0);
+    assert_eq!(lender_bal, 50_000_000);
+    assert_eq!(liq_bal, 0);
+    assert_eq!(fee_bal, 0);
     assert_eq!(lender_bal + liq_bal + fee_bal, 50_000_000);
     assert_eq!(col_token.balance(&borrower), 0);
     // Contract still holds exactly the 150 other tokens — completely untouched!
@@ -3778,7 +3828,7 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
 }
 
 #[test]
-fn test_liquidate_partially_underwater_position_prorates_without_exceeding_collateral() {
+fn test_liquidate_partially_underwater_position_prioritizes_lender_without_exceeding_collateral() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|l| l.timestamp = 2_000);
@@ -3852,9 +3902,11 @@ fn test_liquidate_partially_underwater_position_prorates_without_exceeding_colla
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
 
-    assert!(lender_bal > 0);
-    assert!(liq_bal > 0);
-    assert!(fee_bal > 0);
+    // Lender is made whole first (100 tokens), the liquidator receives the
+    // remaining 3 of its requested 5 tokens, and the platform fee is waived.
+    assert_eq!(lender_bal, 100_000_000);
+    assert_eq!(liq_bal, 3_000_000);
+    assert_eq!(fee_bal, 0);
     assert_eq!(lender_bal + liq_bal + fee_bal, 103_000_000);
     // Other borrowers' 50 tokens remain safely in contract
     assert_eq!(col_token.balance(&contract_id), 50_000_000);
