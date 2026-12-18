@@ -14,6 +14,7 @@ import {
   MagicAccount,
 } from "@/lib/magic";
 import { trackEvent } from "@/providers/PostHogProvider";
+import { config } from "@/lib/config";
 
 export type MagicWalletStatus =
   | "NOT_INITIALIZED"
@@ -25,6 +26,11 @@ export type MagicWalletStatus =
 export interface MagicWalletState {
   email: string | null;
   publicAddress: string | null;
+  /**
+   * The passphrase Magic signs for. Its client is configured from the app's config, so this
+   * is the configured network, and the wallet context checks it against the app (#1383).
+   */
+  networkPassphrase: string;
   status: MagicWalletStatus;
   isConnecting: boolean;
   isConnected: boolean;
@@ -135,6 +141,7 @@ export function useMagicWallet(): MagicWalletState {
   return {
     email,
     publicAddress,
+    networkPassphrase: config.networkPassphrase,
     status,
     isConnecting,
     isConnected: status === "CONNECTED",
