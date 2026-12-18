@@ -487,7 +487,7 @@ function StakingPageContent() {
               </div>
               <div>
                 <span className="text-3xl font-display font-bold text-white block">
-                  {formatAnnualYieldPerNft(poolConfig!.rewardRate)}
+                  {poolConfig ? formatAnnualYieldPerNft(poolConfig.rewardRate) : "Unavailable"}
                 </span>
                 <span className="text-sm font-bold uppercase tracking-widest text-brand-400">
                   Annual / NFT
