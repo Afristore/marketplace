@@ -10,7 +10,6 @@ const mockPrisma = vi.hoisted(() => {
       findMany: vi.fn(),
       findUnique: vi.fn(),
       findFirst: vi.fn(),
-      findUnique: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
