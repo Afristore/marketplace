@@ -14,6 +14,12 @@ import {
   MagicWalletStatus,
 } from "@/hooks/useMagicWallet";
 import { isE2eMockChain } from "@/lib/e2e-chain-mock";
+import { config } from "@/lib/config";
+import {
+  NETWORK_PASSPHRASES,
+  resolveNetworkStatus,
+  type NetworkSwitchResult,
+} from "@/lib/network";
 import {
   NotificationsProvider,
   useNotifications,
@@ -31,12 +37,17 @@ export interface UnifiedWalletState {
   error: string | null;
   status: WalletStatus | "MAGIC_CONNECTED" | "DISCONNECTED";
   networkPassphrase: string | null;
+  /** The verified network, or `unknown` when the wallet's network cannot be confirmed (#1377). */
   network: string;
   isInstalled: boolean;
   connect: () => Promise<void>;
   disconnect: () => void;
   refresh: () => Promise<void>;
-  switchNetwork: (networkName: string) => Promise<void>;
+  /**
+   * Requests a network change. It does not change Freighter's network, because the
+   * Freighter API can only read it; `applied` is false with a `reason` when nothing changed.
+   */
+  switchNetwork: (networkName: string) => Promise<NetworkSwitchResult>;
   freighter: WalletState;
   magic: MagicWalletState;
   notifications: NotificationsState;
@@ -64,37 +75,47 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         ? "MAGIC_CONNECTED"
         : "DISCONNECTED";
 
-  const network = freighter.networkPassphrase?.includes("Test SDF")
-    ? "testnet"
-    : freighter.networkPassphrase?.includes("Public Global")
-      ? "public"
-      : freighter.networkPassphrase
-        ? "futurenet"
-        : "public";
+  // Magic signs for the network its client is configured with, so its session passphrase
+  // is the configured one. Freighter reports its own passphrase.
+  const walletPassphrase = freighter.isConnected
+    ? freighter.networkPassphrase
+    : magic.isConnected
+      ? magic.networkPassphrase
+      : freighter.networkPassphrase;
+  const networkStatus = resolveNetworkStatus({
+    walletPassphrase,
+    expectedPassphrase: config.networkPassphrase,
+  });
+  const network = networkStatus.network;
+  const networkMismatch = networkStatus.isWrongNetwork;
 
-  const switchNetwork = useCallback(async (networkName: string) => {
-    const passphrases: Record<string, string> = {
-      public: "Public Global Stellar Network ; September 2015",
-      testnet: "Test SDF Network ; September 2015",
-      futurenet: "Test SDF Future Network ; October 2022",
-    };
-
-    const passphrase = passphrases[networkName] ?? passphrases.public;
-
-    if (isE2eMockChain()) {
-      try {
-        sessionStorage.setItem("e2e_network_passphrase", passphrase);
-        window.location.reload();
-      } catch (err) {
-        console.error("Failed to switch network:", err);
+  const switchNetwork = useCallback(
+    async (networkName: string): Promise<NetworkSwitchResult> => {
+      const passphrase =
+        NETWORK_PASSPHRASES[networkName as keyof typeof NETWORK_PASSPHRASES];
+      if (!passphrase) {
+        return { applied: false, reason: `Unknown network "${networkName}".` };
       }
-      return;
-    }
 
-    console.info(
-      `Please switch Freighter to the ${networkName} network manually.`,
-    );
-  }, []);
+      if (isE2eMockChain()) {
+        try {
+          sessionStorage.setItem("e2e_network_passphrase", passphrase);
+          window.location.reload();
+          return { applied: true };
+        } catch (err) {
+          console.error("Failed to switch network:", err);
+          return { applied: false, reason: "Could not switch the network in this browser." };
+        }
+      }
+
+      // The app cannot change Freighter's network. Say so, and leave the state unchanged.
+      return {
+        applied: false,
+        reason: `Switch Freighter to ${networkName} in the extension, then reconnect.`,
+      };
+    },
+    [],
+  );
 
   return (
     <NotificationsProvider publicKey={publicKey}>
@@ -105,6 +126,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         publicKey={publicKey}
         status={status}
         network={network}
+        networkMismatch={networkMismatch}
         switchNetwork={switchNetwork}
       >
         {children}
@@ -120,6 +142,7 @@ function WalletContextInner({
   publicKey,
   status,
   network,
+  networkMismatch,
   switchNetwork,
   children,
 }: {
@@ -129,7 +152,8 @@ function WalletContextInner({
   publicKey: string | null;
   status: UnifiedWalletState["status"];
   network: string;
-  switchNetwork: (networkName: string) => Promise<void>;
+  networkMismatch: boolean;
+  switchNetwork: (networkName: string) => Promise<NetworkSwitchResult>;
   children: ReactNode;
 }) {
   const notifications = useNotifications();
@@ -140,7 +164,9 @@ function WalletContextInner({
       publicKey,
       isConnected: freighter.isConnected || magic.isConnected,
       isConnecting: freighter.isConnecting || magic.isConnecting,
-      isWrongNetwork: freighter.isWrongNetwork,
+      // A mismatch covers Magic as well as Freighter (#1383).
+      isWrongNetwork:
+        networkMismatch || (freighter.isConnected && freighter.isWrongNetwork),
       networkPassphrase: freighter.networkPassphrase,
       network,
       isInstalled: freighter.isInstalled,
@@ -173,6 +199,7 @@ function WalletContextInner({
       publicKey,
       status,
       network,
+      networkMismatch,
       switchNetwork,
       freighter,
       magic,

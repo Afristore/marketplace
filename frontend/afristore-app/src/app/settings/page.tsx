@@ -170,9 +170,18 @@ export default function SettingsPage() {
     }
   };
 
+  const [networkNotice, setNetworkNotice] = useState<string | null>(null);
+
+  // Only record the preference once the switch applies. Otherwise the UI would show a network
+  // the wallet is not on (#1377).
   const handleNetworkSwitch = async (newNetwork: string) => {
-    setSettings((prev) => ({ ...prev, preferredNetwork: newNetwork }));
-    await switchNetwork(newNetwork);
+    setNetworkNotice(null);
+    const result = await switchNetwork(newNetwork);
+    if (result.applied) {
+      setSettings((prev) => ({ ...prev, preferredNetwork: newNetwork }));
+    } else {
+      setNetworkNotice(result.reason ?? "The network was not changed.");
+    }
   };
 
   const networks = [
@@ -265,6 +274,12 @@ export default function SettingsPage() {
               </span>
             )}
           </div>
+
+          {networkNotice && (
+            <p role="status" className="mb-4 text-sm text-terracotta-400">
+              {networkNotice}
+            </p>
+          )}
 
           <div className="space-y-4">
             <div>
