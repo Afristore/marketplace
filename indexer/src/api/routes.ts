@@ -704,28 +704,22 @@ router.get('/wallets/:address/preferences', async (req: Request, res: Response) 
 // PUT /wallets/:address/preferences — update user settings
 router.put('/wallets/:address/preferences', async (req: Request, res: Response) => {
     const address = req.params.address as string;
-    const { theme, currency, priceAlerts, offerUpdates, auctionEndings, language } = req.body || {};
-    const str = (v: unknown) => (v !== undefined ? String(v) : undefined);
-    const bool = (v: unknown) => (v !== undefined ? Boolean(v) : undefined);
+    const { theme, currency, priceAlerts, language } = req.body || {};
     try {
         const preferences = await prisma.userPreferences.upsert({
             where: { walletAddress: address },
-            update: {
-                theme: str(theme),
-                currency: str(currency),
-                priceAlerts: bool(priceAlerts),
-                offerUpdates: bool(offerUpdates),
-                auctionEndings: bool(auctionEndings),
-                language: str(language),
+            update: { 
+                theme: theme !== undefined ? String(theme) : undefined, 
+                currency: currency !== undefined ? String(currency) : undefined, 
+                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : undefined,
+                language: language !== undefined ? String(language) : undefined,
             },
-            create: {
-                walletAddress: address,
-                theme: str(theme) ?? "dark",
-                currency: str(currency) ?? "XLM",
-                priceAlerts: bool(priceAlerts) ?? false,
-                offerUpdates: bool(offerUpdates) ?? true,
-                auctionEndings: bool(auctionEndings) ?? true,
-                language: str(language) ?? "en",
+            create: { 
+                walletAddress: address, 
+                theme: theme !== undefined ? String(theme) : "dark", 
+                currency: currency !== undefined ? String(currency) : "XLM", 
+                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : false,
+                language: language !== undefined ? String(language) : "en",
             },
         });
         res.json(preferences);

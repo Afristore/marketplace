@@ -7,7 +7,10 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { useWalletContext } from "@/context/WalletContext";
-import { SettingsState, useSettings } from "@/context/SettingsContext";
+import {
+  getWalletPreferences,
+  putWalletPreferences,
+} from "@/lib/indexer";
 import {
   Settings,
   Wallet,
@@ -27,6 +30,57 @@ import {
 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n/useTranslation";
 
+const SETTINGS_KEY = "afristore_settings";
+
+interface SettingsState {
+  preferredNetwork: string;
+  autoSwitchNetwork: boolean;
+  showBalance: boolean;
+  showTransactionHistory: boolean;
+  confirmTransactions: boolean;
+  priceAlerts: boolean;
+  offerUpdates: boolean;
+  auctionEndings: boolean;
+  showProfilePublicly: boolean;
+  shareActivityData: boolean;
+  language: string;
+  currency: string;
+}
+
+const defaultSettings: SettingsState = {
+  preferredNetwork: "public",
+  autoSwitchNetwork: true,
+  showBalance: true,
+  showTransactionHistory: true,
+  confirmTransactions: true,
+  priceAlerts: true,
+  offerUpdates: true,
+  auctionEndings: true,
+  showProfilePublicly: true,
+  shareActivityData: false,
+  language: "en",
+  currency: "XLM",
+};
+
+function loadSettings(): SettingsState {
+  if (typeof window === "undefined") return defaultSettings;
+  try {
+    const stored = localStorage.getItem(SETTINGS_KEY);
+    return stored ? { ...defaultSettings, ...JSON.parse(stored) } : defaultSettings;
+  } catch {
+    return defaultSettings;
+  }
+}
+
+function saveSettings(s: SettingsState) {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    // localStorage may be full or unavailable
+  }
+}
+
 export default function SettingsPage() {
   const router = useRouter();
   const {
@@ -40,24 +94,52 @@ export default function SettingsPage() {
 
   const { t, i18n } = useTranslation();
 
-  const { settings: savedSettings, prefsLoaded, saveSettings } = useSettings();
-  // Draft edited on this page; SettingsProvider is the only persisted writer.
-  const [settings, setSettings] = useState<SettingsState>(savedSettings);
-
-  // Re-base the draft when the saved settings change underneath it (indexer
-  // load or another tab) so Save never writes back stale values.
-  useEffect(() => {
-    setSettings((prev) => ({
-      ...savedSettings,
-      preferredNetwork: prev.preferredNetwork,
-    }));
-  }, [savedSettings]);
+  const [settings, setSettings] = useState<SettingsState>(loadSettings);
+  const [prefsLoaded, setPrefsLoaded] = useState(false);
 
   useEffect(() => {
     if (network) {
       setSettings((prev) => ({ ...prev, preferredNetwork: network }));
     }
   }, [network]);
+
+  // Load preferences from the indexer when the wallet connects (#481).
+  useEffect(() => {
+    if (!publicKey) {
+      setPrefsLoaded(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const prefs = await getWalletPreferences(publicKey);
+        if (cancelled) return;
+        setSettings((prev) => ({
+          ...prev,
+          ...(prefs.language != null && prefs.language !== ""
+            ? { language: String(prefs.language) }
+            : {}),
+          ...(prefs.currency != null && prefs.currency !== ""
+            ? { currency: String(prefs.currency) }
+            : {}),
+          ...(typeof prefs.priceAlerts === "boolean"
+            ? { priceAlerts: prefs.priceAlerts }
+            : {}),
+        }));
+        // Restore the saved language on a new device / after storage is cleared.
+        if (prefs.language && prefs.language !== i18n.language) {
+          i18n.changeLanguage(prefs.language);
+        }
+      } catch {
+        // Keep local/default settings when the indexer is unreachable.
+      } finally {
+        if (!cancelled) setPrefsLoaded(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [publicKey]);
 
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -68,7 +150,17 @@ export default function SettingsPage() {
     setSaved(false);
     setSaveError(null);
     try {
-      await saveSettings(settings);
+      // Persist to localStorage immediately as an optimistic cache.
+      saveSettings(settings);
+
+      // Sync the subset of settings the indexer persists when a wallet is connected.
+      if (publicKey) {
+        await putWalletPreferences(publicKey, {
+          language: settings.language,
+          currency: settings.currency,
+          priceAlerts: settings.priceAlerts,
+        });
+      }
 
       await new Promise((resolve) => setTimeout(resolve, 300));
       setSaved(true);
