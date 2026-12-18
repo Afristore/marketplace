@@ -20,7 +20,7 @@ vi.mock("../metrics.js", () => ({
   networkLatestLedgerGauge: { set: vi.fn() },
   syncLatencyGauge: { set: vi.fn() },
 }));
-vi.mock("../ipfs.js", () => ({ resolveMetadataCategory: vi.fn() }));
+vi.mock("../ipfs.js", () => ({ resolveListingMetadata: vi.fn() }));
 
 // Minimal in-memory Prisma: enough for LISTING_CANCELLED, which is the only
 // event type in these fixtures. No failures are injected, so no savepoint

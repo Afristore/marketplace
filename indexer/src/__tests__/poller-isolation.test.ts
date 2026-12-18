@@ -22,7 +22,7 @@ vi.mock("../metrics.js", () => ({
   networkLatestLedgerGauge: { set: vi.fn() },
   syncLatencyGauge: { set: vi.fn() },
 }));
-vi.mock("../ipfs.js", () => ({ resolveMetadataCategory: vi.fn() }));
+vi.mock("../ipfs.js", () => ({ resolveListingMetadata: vi.fn() }));
 
 const mockCollect = vi.hoisted(() => vi.fn());
 vi.mock("../event-sync.js", () => ({

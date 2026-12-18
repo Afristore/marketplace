@@ -1,6 +1,6 @@
 import dotenv from 'dotenv';
 import prisma from './db.js';
-import { resolveMetadataCategory } from './ipfs.js';
+import { resolveListingMetadata, type ResolvedListingMetadata } from './ipfs.js';
 import { logger } from './logger.js';
 
 dotenv.config();
@@ -45,8 +45,8 @@ async function withRetry<T>(
 }
 
 /**
- * Backfill the `category` column on listings created before category
- * denormalization existed. Resolves each distinct metadata CID once (cached
+ * Backfill the denormalized metadata columns (category, title, description,
+ * artistName) on listings created before they existed. Resolves each distinct metadata CID once (cached
  * in-memory) and updates every listing that shares it. Best-effort — listings
  * whose metadata cannot be resolved keep `category = null`.
  */
@@ -57,7 +57,7 @@ export async function runCategoryBackfill() {
     try {
         rows = await withRetry(() =>
             prisma.listing.findMany({
-                where: { category: null },
+                where: { OR: [{ category: null }, { title: null }] },
                 select: { listingId: true, metadataCid: true },
                 orderBy: { listingId: 'asc' },
             })
@@ -69,13 +69,13 @@ export async function runCategoryBackfill() {
 
     log.info('Category backfill: found candidates', { count: rows.length });
 
-    const categoryByCid = new Map<string, string>();
+    const metaByCid = new Map<string, ResolvedListingMetadata | null>();
     let updated = 0;
     let failed = 0;
 
     for (let i = 0; i < rows.length; i += BATCH_SIZE) {
         const batch = rows.slice(i, i + BATCH_SIZE);
-        const pending: { listingId: (typeof rows)[number]['listingId']; category: string }[] = [];
+        const pending: { listingId: (typeof rows)[number]['listingId']; data: ResolvedListingMetadata }[] = [];
 
         // Resolve metadata first (network I/O) so the DB transaction below stays short.
         for (const row of batch) {
@@ -83,18 +83,18 @@ export async function runCategoryBackfill() {
             if (!cid) continue;
 
             try {
-                let category = categoryByCid.get(cid);
-                if (category === undefined) {
-                    category = (await resolveMetadataCategory(cid)) ?? '';
-                    categoryByCid.set(cid, category);
+                let meta = metaByCid.get(cid);
+                if (meta === undefined) {
+                    meta = await resolveListingMetadata(cid);
+                    metaByCid.set(cid, meta);
                 }
 
-                if (!category) {
+                if (!meta || !(meta.category || meta.title || meta.description || meta.artistName)) {
                     failed++;
                     continue;
                 }
 
-                pending.push({ listingId: row.listingId, category });
+                pending.push({ listingId: row.listingId, data: meta });
             } catch (error) {
                 log.error('Category backfill: failed to resolve listing category', {
                     listingId: row.listingId,
@@ -111,10 +111,10 @@ export async function runCategoryBackfill() {
             try {
                 await withRetry(() =>
                     prisma.$transaction(
-                        pending.map(({ listingId, category }) =>
+                        pending.map(({ listingId, data }) =>
                             prisma.listing.update({
                                 where: { listingId },
-                                data: { category },
+                                data,
                             })
                         )
                     )
@@ -141,7 +141,7 @@ export async function runCategoryBackfill() {
         candidates: rows.length,
         updated,
         unresolved: failed,
-        distinctCids: categoryByCid.size,
+        distinctCids: metaByCid.size,
     });
 }
 

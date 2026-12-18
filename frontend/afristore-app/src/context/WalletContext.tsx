@@ -25,6 +25,7 @@ import {
   useNotifications,
 } from "./NotificationsContext";
 import type { NotificationsState } from "./NotificationsContext";
+import { SettingsProvider } from "./SettingsContext";
 
 export type WalletType = "freighter" | "magic" | null;
 
@@ -118,6 +119,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
   );
 
   return (
+    <SettingsProvider publicKey={publicKey}>
     <NotificationsProvider publicKey={publicKey}>
       <WalletContextInner
         freighter={freighter}
@@ -132,6 +134,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         {children}
       </WalletContextInner>
     </NotificationsProvider>
+    </SettingsProvider>
   );
 }
 
