@@ -532,4 +532,44 @@ impl LendingContract {
             10_000
         }
     }
+
+    // ── Read-only views ───────────────────────────────────────────────────────
+
+    /// Return the current platform configuration.
+    pub fn get_config(env: Env) -> PlatformConfig {
+        extend_instance_ttl(&env);
+        crate::storage::get_config(&env)
+    }
+
+    /// Return a listing by its ID.
+    pub fn get_listing(env: Env, listing_id: u64) -> Listing {
+        extend_instance_ttl(&env);
+        crate::storage::get_listing(&env, listing_id)
+    }
+
+    /// Return a position by its ID.
+    pub fn get_position(env: Env, position_id: u64) -> Position {
+        extend_instance_ttl(&env);
+        crate::storage::get_position(&env, position_id)
+    }
+
+    /// Return whether `currency` is currently whitelisted as collateral.
+    pub fn is_currency_whitelisted(env: Env, currency: Address) -> bool {
+        extend_instance_ttl(&env);
+        crate::storage::is_currency_whitelisted(&env, &currency)
+    }
+
+    /// Return the Reflector oracle asset symbol mapped to a whitelisted `currency`.
+    pub fn get_currency_symbol(env: Env, currency: Address) -> Symbol {
+        extend_instance_ttl(&env);
+        crate::storage::get_currency_symbol(&env, &currency)
+    }
+
+    /// Return the accrued interest in USD (7-decimal fixed-point) for a position
+    /// at the current ledger timestamp.
+    pub fn get_accrued_interest(env: Env, position_id: u64) -> i128 {
+        extend_instance_ttl(&env);
+        let position = crate::storage::get_position(&env, position_id);
+        accrued_interest_usd(&position, env.ledger().timestamp())
+    }
 }

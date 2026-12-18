@@ -3859,3 +3859,85 @@ fn test_liquidate_partially_underwater_position_prorates_without_exceeding_colla
     // Other borrowers' 50 tokens remain safely in contract
     assert_eq!(col_token.balance(&contract_id), 50_000_000);
 }
+
+// ── Public view / getter tests (#1394) ────────────────────────────────────────
+
+#[test]
+fn test_public_getters_return_on_chain_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 1_000);
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let (oracle_id, oracle_client) = create_mock_oracle(&env);
+    let (nft_token, nft_admin) = create_nft(&env, &admin);
+    let (col_token, col_admin) = create_token(&env, &admin);
+    let other_token = Address::generate(&env);
+
+    client.initialize(
+        &admin,
+        &fee_receiver,
+        &oracle_id,
+        &100,
+        &500,
+        &16000,
+        &20000,
+        &11000,
+        &15000,
+        &300,
+    );
+
+    let cfg = client.get_config();
+    assert_eq!(cfg.admin, admin);
+    assert_eq!(cfg.fee_receiver, fee_receiver);
+    assert_eq!(cfg.oracle_address, oracle_id);
+    assert_eq!(cfg.max_price_staleness_secs, 300);
+
+    // Currency getters
+    assert!(!client.is_currency_whitelisted(&col_token.address));
+    assert!(!client.is_currency_whitelisted(&other_token));
+
+    let xlm_sym = Symbol::new(&env, "XLM");
+    client.whitelist_currency(&col_token.address, &xlm_sym);
+    assert!(client.is_currency_whitelisted(&col_token.address));
+    assert_eq!(client.get_currency_symbol(&col_token.address), xlm_sym);
+
+    // Listing & Position getters
+    nft_admin.mint(&lender, &42);
+    let listing_id = client.create_listing(
+        &lender,
+        &nft_token.address,
+        &42,
+        &100_000_000,
+        &vec![&env, 500u32],
+        &60,
+        &16000,
+        &11000,
+    );
+    let listing = client.get_listing(&listing_id);
+    assert_eq!(listing.id, listing_id);
+    assert_eq!(listing.lender, lender);
+    assert_eq!(listing.declared_price_usd, 100_000_000);
+    assert_eq!(listing.status, ListingStatus::Open);
+
+    oracle_client.set_price(&col_token.address, &10_000_000, &1_000);
+    col_admin.mint(&borrower, &160_000_000);
+    let position_id = client.borrow(&listing_id, &borrower, &col_token.address, &160_000_000);
+
+    let position = client.get_position(&position_id);
+    assert_eq!(position.id, position_id);
+    assert_eq!(position.listing_id, listing_id);
+    assert_eq!(position.borrower, borrower);
+    assert_eq!(position.status, PositionStatus::Active);
+
+    // Accrued interest at t = 1_000 is 0; after 30 days (500 bps of $100 = $5)
+    assert_eq!(client.get_accrued_interest(&position_id), 0);
+    env.ledger().with_mut(|l| l.timestamp = 1_000 + 30 * 86400);
+    assert_eq!(client.get_accrued_interest(&position_id), 5_000_000);
+}
