@@ -5,6 +5,7 @@ import redis from '../redis.js';
 import { cacheMiddleware } from './cache-middleware.js';
 import { strictRateLimiter } from './rate-limit-middleware.js';
 import lendingRoutes from './lending.js';
+import { resolveMetadataJson } from '../ipfs.js';
 
 // ── Server-Sent Events ───────────────────────────────────────
 
@@ -109,6 +110,8 @@ router.get('/wallets/:address/events', (req: Request, res: Response) => {
 });
 
 const CACHE_TTL_SECONDS = parseInt(process.env.REDIS_CACHE_TTL_SECONDS || '30');
+// IPFS content is immutable per CID, so metadata can be cached much longer.
+const METADATA_CACHE_TTL_SECONDS = parseInt(process.env.METADATA_CACHE_TTL_SECONDS || '3600');
 
 async function getCached<T>(key: string, ttl: number, fetcher: () => Promise<T>): Promise<T> {
     try {
@@ -192,10 +195,14 @@ router.get('/listings', async (req: Request, res: Response) => {
             if (maxPrice) where.price.lte = maxPrice as string;
         }
 
-        // Search against artist address or collection
+        // Search against artwork title/description, artist display name,
+        // artist address and collection address
         if (search) {
             const q = search as string;
             where.OR = [
+                { title: { contains: q, mode: 'insensitive' } },
+                { description: { contains: q, mode: 'insensitive' } },
+                { artistName: { contains: q, mode: 'insensitive' } },
                 { artist: { contains: q, mode: 'insensitive' } },
                 { collection: { contains: q, mode: 'insensitive' } },
             ];
@@ -223,16 +230,28 @@ router.get('/listings', async (req: Request, res: Response) => {
     }
 });
 
-// GET /listings/:id — single listing with metadata (if available)
+// GET /listings/:id — single listing with resolved IPFS metadata.
+// 400 for malformed IDs, 404 when the listing is not indexed. `metadata` is
+// null when the listing has no CID or the gateway could not serve it.
 router.get('/listings/:id', async (req: Request, res: Response) => {
-    const { id } = req.params;
+    const id = req.params.id as string;
+    if (!/^\d+$/.test(id)) {
+        return res.status(400).json({ error: 'Invalid ID format' });
+    }
     try {
         const listing = await prisma.listing.findUnique({
-            where: { listingId: BigInt(id as string) },
+            where: { listingId: BigInt(id) },
         });
         if (!listing) return res.status(404).json({ error: 'Listing not found' });
 
         const out: any = serialize(mapListing(listing));
+        out.metadata = listing.metadataCid
+            ? await getCached(
+                  `listing-metadata:${listing.metadataCid}`,
+                  METADATA_CACHE_TTL_SECONDS,
+                  () => resolveMetadataJson(listing.metadataCid),
+              )
+            : null;
         return res.json(out);
     } catch (err) {
         console.error('Error details:', err);
@@ -685,20 +704,28 @@ router.get('/wallets/:address/preferences', async (req: Request, res: Response) 
 // PUT /wallets/:address/preferences — update user settings
 router.put('/wallets/:address/preferences', async (req: Request, res: Response) => {
     const address = req.params.address as string;
-    const { theme, currency, priceAlerts } = req.body || {};
+    const { theme, currency, priceAlerts, offerUpdates, auctionEndings, language } = req.body || {};
+    const str = (v: unknown) => (v !== undefined ? String(v) : undefined);
+    const bool = (v: unknown) => (v !== undefined ? Boolean(v) : undefined);
     try {
         const preferences = await prisma.userPreferences.upsert({
             where: { walletAddress: address },
-            update: { 
-                theme: theme !== undefined ? String(theme) : undefined, 
-                currency: currency !== undefined ? String(currency) : undefined, 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : undefined 
+            update: {
+                theme: str(theme),
+                currency: str(currency),
+                priceAlerts: bool(priceAlerts),
+                offerUpdates: bool(offerUpdates),
+                auctionEndings: bool(auctionEndings),
+                language: str(language),
             },
-            create: { 
-                walletAddress: address, 
-                theme: theme !== undefined ? String(theme) : "dark", 
-                currency: currency !== undefined ? String(currency) : "XLM", 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : false 
+            create: {
+                walletAddress: address,
+                theme: str(theme) ?? "dark",
+                currency: str(currency) ?? "XLM",
+                priceAlerts: bool(priceAlerts) ?? false,
+                offerUpdates: bool(offerUpdates) ?? true,
+                auctionEndings: bool(auctionEndings) ?? true,
+                language: str(language) ?? "en",
             },
         });
         res.json(preferences);

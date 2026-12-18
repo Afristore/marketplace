@@ -112,9 +112,9 @@ vi.mock("../metrics.js", () => ({
   syncLatencyGauge: { set: vi.fn() },
 }));
 
-const mockResolveMetadataCategory = vi.hoisted(() => vi.fn());
+const mockResolveListingMetadata = vi.hoisted(() => vi.fn());
 vi.mock("../ipfs.js", () => ({
-  resolveMetadataCategory: mockResolveMetadataCategory,
+  resolveListingMetadata: mockResolveListingMetadata,
 }));
 
 // Stellar SDK mocks for offline unit testing
@@ -342,7 +342,7 @@ describe("isDataError — data vs infrastructure classification", () => {
 describe("processEvent — LISTING_CREATED", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockResolveMetadataCategory.mockResolvedValue(null);
+    mockResolveListingMetadata.mockResolvedValue(null);
   });
 
   it("upserts a new listing with Active status", async () => {
@@ -383,7 +383,7 @@ describe("processEvent — LISTING_CREATED", () => {
   });
 
   it("stores the category resolved from IPFS metadata on create", async () => {
-    mockResolveMetadataCategory.mockResolvedValue("Painting");
+    mockResolveListingMetadata.mockResolvedValue({ category: "Painting", title: "Adire Dreams", description: "Indigo cloth", artistName: "Ada" });
     const data = {
       artist: "GA_ARTIST",
       price: "10000000",
@@ -397,7 +397,7 @@ describe("processEvent — LISTING_CREATED", () => {
     );
 
     const call = mockPrisma.listing.upsert.mock.calls[0][0];
-    expect(call.create).toMatchObject({ category: "Painting" });
+    expect(call.create).toMatchObject({ category: "Painting", title: "Adire Dreams", description: "Indigo cloth", artistName: "Ada" });
   });
 
   it("stores null category when IPFS metadata cannot be resolved", async () => {
@@ -414,7 +414,7 @@ describe("processEvent — LISTING_CREATED", () => {
     );
 
     const call = mockPrisma.listing.upsert.mock.calls[0][0];
-    expect(call.create).toMatchObject({ category: null });
+    expect(call.create).toMatchObject({ category: null, title: null });
   });
 });
 

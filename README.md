@@ -237,8 +237,8 @@ The crank registers `SIGINT` / `SIGTERM` handlers. On receiving either signal it
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/listings` | List listings with filters (artist, status, minPrice, maxPrice, search) |
-| GET | `/listings/:id` | Single listing with IPFS metadata |
+| GET | `/listings` | List listings with filters (artist, status, minPrice, maxPrice, search). `search` matches artwork title, description, artist display name, and artist/collection addresses |
+| GET | `/listings/:id` | Single listing plus resolved IPFS `metadata` (`null` if unavailable). `400` for non-numeric IDs, `404` if not indexed |
 | GET | `/listings/:id/history` | Event history for a listing |
 | GET | `/auctions` | List auctions with filters |
 | GET | `/auctions/:id` | Single auction details |

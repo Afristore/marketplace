@@ -30,6 +30,9 @@ model Listing {
   token           String
   metadataCid     String?
   category        String?  // Art category denormalized from IPFS metadata for server-side filtering
+  title           String?  // Artwork title denormalized from IPFS metadata for search
+  description     String?  // Artwork description denormalized from IPFS metadata for search
+  artistName      String?  // Artist display name denormalized from IPFS metadata for search
   status          String   // "Active", "Sold", "Cancelled", "Auction"
   recipients      Json?
   createdAtLedger Int
@@ -37,6 +40,7 @@ model Listing {
   @@index([artist])
   @@index([status])
   @@index([category])
+  @@index([title])
   @@index([updatedAtLedger])
 }
 
@@ -135,6 +139,9 @@ model UserPreferences {
   priceAlerts   Boolean  @default(false)
   theme         String   @default("dark")
   currency      String   @default("XLM")
+  offerUpdates  Boolean  @default(true)
+  auctionEndings Boolean @default(true)
+  language      String   @default("en")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
