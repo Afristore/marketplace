@@ -1202,6 +1202,137 @@ fn test_create_auction_duration_at_max_boundary_succeeds() {
 }
 
 #[test]
+#[should_panic(expected = "Error(Contract, #27)")]
+fn test_create_auction_zero_amount_fails() {
+    let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    client.create_auction(
+        &artist,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &0u64,
+        &1_000_000_i128,
+        &3600,
+        &valid_recipients(&env, &artist),
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #27)")]
+fn test_create_auction_erc721_amount_greater_than_one_fails() {
+    let (env, client, artist, _, token_id, _, _) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let collection_id = env.register(mock_erc721_nonzero_token::MockErc721, ());
+    let collection = mock_erc721_nonzero_token::MockErc721Client::new(&env, &collection_id);
+    collection.mint(&artist, &1);
+
+    client.create_auction(
+        &artist,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &2u64,
+        &1_000_000_i128,
+        &3600,
+        &valid_recipients(&env, &artist),
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn test_create_auction_empty_recipients_fails() {
+    let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    client.create_auction(
+        &artist,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &1_000_000_i128,
+        &3600,
+        &soroban_sdk::Vec::new(&env),
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #8)")]
+fn test_create_auction_too_many_recipients_fails() {
+    let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let recipients = vec![
+        &env,
+        Recipient {
+            address: Address::generate(&env),
+            percentage: 20,
+        },
+        Recipient {
+            address: Address::generate(&env),
+            percentage: 20,
+        },
+        Recipient {
+            address: Address::generate(&env),
+            percentage: 20,
+        },
+        Recipient {
+            address: Address::generate(&env),
+            percentage: 20,
+        },
+        Recipient {
+            address: Address::generate(&env),
+            percentage: 20,
+        },
+    ];
+
+    client.create_auction(
+        &artist,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &1_000_000_i128,
+        &3600,
+        &recipients,
+    );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #7)")]
+fn test_create_auction_invalid_split_fails() {
+    let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let recipients = vec![
+        &env,
+        Recipient {
+            address: artist.clone(),
+            percentage: 50,
+        },
+    ];
+
+    client.create_auction(
+        &artist,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &1_000_000_i128,
+        &3600,
+        &recipients,
+    );
+}
+
+#[test]
 fn test_place_bid_success() {
     let (env, client, artist, buyer, token_id, _contract_id, collection_id) = setup();
     client.set_admin(&artist);
