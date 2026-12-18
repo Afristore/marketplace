@@ -113,6 +113,24 @@ const CACHE_TTL_SECONDS = parseInt(process.env.REDIS_CACHE_TTL_SECONDS || '30');
 // IPFS content is immutable per CID, so metadata can be cached much longer.
 const METADATA_CACHE_TTL_SECONDS = parseInt(process.env.METADATA_CACHE_TTL_SECONDS || '3600');
 
+// Shared paging for list endpoints that return arrays. Callers that need every
+// row page through with `offset` (the frontend client does this).
+const LIST_DEFAULT_LIMIT = 100;
+const LIST_MAX_LIMIT = 500;
+const LIST_MAX_OFFSET = 10_000;
+
+export function parseListPage(query: { limit?: unknown; offset?: unknown }): { take: number; skip: number } {
+    const rawLimit = Number(query.limit);
+    const take = Number.isFinite(rawLimit) && rawLimit > 0
+        ? Math.min(Math.floor(rawLimit), LIST_MAX_LIMIT)
+        : LIST_DEFAULT_LIMIT;
+    const rawOffset = Number(query.offset ?? 0);
+    const skip = Number.isFinite(rawOffset) && rawOffset > 0
+        ? Math.min(Math.floor(rawOffset), LIST_MAX_OFFSET)
+        : 0;
+    return { take, skip };
+}
+
 async function getCached<T>(key: string, ttl: number, fetcher: () => Promise<T>): Promise<T> {
     try {
         const cached = await redis.get(key);
@@ -279,16 +297,23 @@ router.get('/listings/:id/history', async (req: Request, res: Response) => {
 
 // GET /auctions — all active or finished auctions
 router.get('/auctions', async (req: Request, res: Response) => {
-    const { creator, status } = req.query;
+    const { creator, status, limit, offset } = req.query;
     try {
         const where: any = {};
         if (creator) where.creator = creator as string;
         if (status) where.status = status as string;
+        const { take, skip } = parseListPage({ limit, offset });
 
-        const results = await prisma.auction.findMany({
-            where,
-            orderBy: { updatedAtLedger: 'desc' },
-        });
+        const [results, total] = await prisma.$transaction([
+            prisma.auction.findMany({
+                where,
+                orderBy: { updatedAtLedger: 'desc' },
+                take,
+                skip,
+            }),
+            prisma.auction.count({ where }),
+        ]);
+        res.setHeader('X-Total-Count', String(total));
         res.json(serialize(results));
     } catch (err) {
         console.error('Error details:', err);
@@ -411,18 +436,23 @@ router.get('/activity/recent', cacheMiddleware(30), async (req: Request, res: Re
 // GET /collections — all deployed collections
 // Cache for 60 seconds to handle traffic spikes
 router.get('/collections', cacheMiddleware(60), async (req: Request, res: Response) => {
-    const { kind, creator } = req.query;
+    const { kind, creator, limit, offset } = req.query;
     try {
         const where: any = {};
         if (kind)    where.kind    = kind as string;
         if (creator) where.creator = creator as string;
-        const cacheKey = `collections:${kind ?? ''}:${creator ?? ''}`;
+        const { take, skip } = parseListPage({ limit, offset });
+        const cacheKey = `collections:${kind ?? ''}:${creator ?? ''}:${take}:${skip}`;
         const results = await getCached(cacheKey, CACHE_TTL_SECONDS, () =>
             prisma.collection.findMany({
                 where,
                 orderBy: { deployedAtLedger: 'desc' },
+                take,
+                skip,
             })
         );
+        const total = await prisma.collection.count({ where });
+        res.setHeader('X-Total-Count', String(total));
         res.json(serialize(results));
     } catch (err) {
         console.error('Error details:', err);
@@ -433,11 +463,19 @@ router.get('/collections', cacheMiddleware(60), async (req: Request, res: Respon
 // GET /creators/:address/collections — collections deployed by a creator
 router.get('/creators/:address/collections', async (req: Request, res: Response) => {
     const { address } = req.params;
+    const { take, skip } = parseListPage(req.query);
     try {
-        const results = await prisma.collection.findMany({
-            where: { creator: address as string },
-            orderBy: { deployedAtLedger: 'desc' },
-        });
+        const where = { creator: address as string };
+        const [results, total] = await prisma.$transaction([
+            prisma.collection.findMany({
+                where,
+                orderBy: { deployedAtLedger: 'desc' },
+                take,
+                skip,
+            }),
+            prisma.collection.count({ where }),
+        ]);
+        res.setHeader('X-Total-Count', String(total));
         res.json(serialize(results));
     } catch (err) {
         console.error('Error details:', err);
@@ -448,11 +486,19 @@ router.get('/creators/:address/collections', async (req: Request, res: Response)
 // GET /wallets/:address/staked — active staked NFTs for a wallet
 router.get('/wallets/:address/staked', async (req: Request, res: Response) => {
   const { address } = req.params;
+  const { take, skip } = parseListPage(req.query);
   try {
-    const staked = await prisma.stakedNFT.findMany({
-      where: { owner: address as string, status: 'Active' },
-      orderBy: { stakedAt: 'desc' },
-    });
+    const where = { owner: address as string, status: 'Active' };
+    const [staked, total] = await prisma.$transaction([
+      prisma.stakedNFT.findMany({
+        where,
+        orderBy: { stakedAt: 'desc' },
+        take,
+        skip,
+      }),
+      prisma.stakedNFT.count({ where }),
+    ]);
+    res.setHeader('X-Total-Count', String(total));
     res.json(serialize(staked));
   } catch (err) {
     console.error('Error details:', err);
