@@ -20,6 +20,7 @@ import {
 import { config } from "@/lib/config";
 import { MagicWalletModal } from "./MagicWalletModal";
 import posthog from "posthog-js";
+import { useModalA11y } from "@/hooks/useModalA11y";
 
 interface ConnectWalletModalProps {
   isOpen: boolean;
@@ -72,6 +73,13 @@ export function ConnectWalletModal({
     }
   }, [status, hasStartedConnect, onClose]);
 
+  // While the nested Magic modal is open it owns focus and Escape.
+  const dialogRef = useModalA11y(
+    isOpen && !showMagicModal,
+    onClose,
+    !isConnecting,
+  );
+
   if (!isOpen) return null;
 
   const handleConnect = async () => {
@@ -108,16 +116,26 @@ export function ConnectWalletModal({
         />
 
         {/* Modal Card */}
-        <div className="relative w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl shadow-black/50 animate-scale-in">
+        <div
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="connect-wallet-title"
+          className="relative w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-2xl shadow-black/50 animate-scale-in"
+        >
           <div className="tribal-strip h-2" />
 
           {/* Header */}
           <div className="flex items-center justify-between p-6 pb-0">
-            <h2 className="font-display text-2xl font-bold text-midnight-900">
+            <h2
+              id="connect-wallet-title"
+              className="font-display text-2xl font-bold text-midnight-900"
+            >
               Connect <span className="text-brand-500">Wallet</span>
             </h2>
             <button
               onClick={onClose}
+              aria-label="Close"
               className="rounded-full p-2 text-gray-400 hover:bg-gray-100 hover:text-midnight-900 transition-colors"
             >
               <X size={20} />

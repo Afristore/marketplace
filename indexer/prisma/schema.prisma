@@ -135,6 +135,7 @@ model UserPreferences {
   priceAlerts   Boolean  @default(false)
   theme         String   @default("dark")
   currency      String   @default("XLM")
+  language      String   @default("en")
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }

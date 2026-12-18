@@ -43,7 +43,6 @@ interface SettingsState {
   auctionEndings: boolean;
   showProfilePublicly: boolean;
   shareActivityData: boolean;
-  theme: string;
   language: string;
   currency: string;
 }
@@ -59,7 +58,6 @@ const defaultSettings: SettingsState = {
   auctionEndings: true,
   showProfilePublicly: true,
   shareActivityData: false,
-  theme: "dark",
   language: "en",
   currency: "XLM",
 };
@@ -118,8 +116,8 @@ export default function SettingsPage() {
         if (cancelled) return;
         setSettings((prev) => ({
           ...prev,
-          ...(prefs.theme != null && prefs.theme !== ""
-            ? { theme: String(prefs.theme) }
+          ...(prefs.language != null && prefs.language !== ""
+            ? { language: String(prefs.language) }
             : {}),
           ...(prefs.currency != null && prefs.currency !== ""
             ? { currency: String(prefs.currency) }
@@ -128,6 +126,10 @@ export default function SettingsPage() {
             ? { priceAlerts: prefs.priceAlerts }
             : {}),
         }));
+        // Restore the saved language on a new device / after storage is cleared.
+        if (prefs.language && prefs.language !== i18n.language) {
+          i18n.changeLanguage(prefs.language);
+        }
       } catch {
         // Keep local/default settings when the indexer is unreachable.
       } finally {
@@ -154,7 +156,7 @@ export default function SettingsPage() {
       // Sync the subset of settings the indexer persists when a wallet is connected.
       if (publicKey) {
         await putWalletPreferences(publicKey, {
-          theme: settings.theme,
+          language: settings.language,
           currency: settings.currency,
           priceAlerts: settings.priceAlerts,
         });
