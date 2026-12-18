@@ -147,7 +147,9 @@ pub fn get_pending_admin(env: &Env) -> Option<Address> {
 }
 
 pub fn set_pending_admin(env: &Env, new_admin: &Address) {
-    env.storage().instance().set(&DataKey::PendingAdmin, new_admin);
+    env.storage()
+        .instance()
+        .set(&DataKey::PendingAdmin, new_admin);
     extend_instance_ttl(env);
 }
 

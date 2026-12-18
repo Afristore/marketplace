@@ -3944,14 +3944,7 @@ fn test_public_getters_return_on_chain_state() {
 
 // ── Admin config rotation & currency delisting tests (#1395) ──────────────────
 
-fn setup_admin_test<'a>(
-    env: &'a Env,
-) -> (
-    LendingContractClient<'a>,
-    Address,
-    Address,
-    Address,
-) {
+fn setup_admin_test<'a>(env: &'a Env) -> (LendingContractClient<'a>, Address, Address, Address) {
     env.mock_all_auths();
     let contract_id = env.register(LendingContract, ());
     let client = LendingContractClient::new(env, &contract_id);
