@@ -94,8 +94,15 @@ export interface CreateLendingListingInput {
   liquidationThresholdBps: number;
 }
 
+/**
+ * Returns the lending contract ID, or throws a configuration error. The previous placeholder
+ * reached Soroban and failed as an opaque simulation error (#1378).
+ */
 export function getLendingContractId(): string {
-  return config.lendingContractId || "CLENDING_DEFAULT_CONTRACT_ID";
+  if (!config.lendingContractId) {
+    throw new Error("Lending contract ID is not configured. Set NEXT_PUBLIC_LENDING_CONTRACT_ID.");
+  }
+  return config.lendingContractId;
 }
 
 function getRpc(): SorobanRpc.Server {

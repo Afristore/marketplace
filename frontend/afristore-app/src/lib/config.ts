@@ -35,15 +35,61 @@ export const config = {
   isDevelopment: process.env.NODE_ENV === "development",
 } as const;
 
+/** Soroban contract IDs are StrKey-encoded: "C" followed by 55 base32 characters. */
+const CONTRACT_ID_PATTERN = /^C[A-Z2-7]{55}$/;
+
+/** Stellar account and asset-contract addresses share the same 56-character shape. */
+const STELLAR_ADDRESS_PATTERN = /^[GC][A-Z2-7]{55}$/;
+
+/** Returns true when `value` is a well-formed Soroban contract ID. */
+export function isValidContractId(value: string): boolean {
+  return CONTRACT_ID_PATTERN.test(value);
+}
+
+/** Returns true when `value` is a well-formed Stellar address (account or contract). */
+export function isValidStellarAddress(value: string): boolean {
+  return STELLAR_ADDRESS_PATTERN.test(value);
+}
+
+/**
+ * Checks every contract and service variable the app reads, and returns the problems found.
+ * Missing values and malformed IDs are both reported, so a typo is not mistaken for an
+ * unconfigured feature.
+ */
+export function validateConfig(): string[] {
+  const problems: string[] = [];
+
+  const contractIds: Array<[string, string, boolean]> = [
+    ["NEXT_PUBLIC_CONTRACT_ID", config.contractId, true],
+    ["NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ID", config.launchpadContractId, true],
+    ["NEXT_PUBLIC_LENDING_CONTRACT_ID", config.lendingContractId, false],
+    ["NEXT_PUBLIC_STAKING_CONTRACT_ID", config.stakingContractId, false],
+  ];
+  for (const [name, value, required] of contractIds) {
+    if (!value) {
+      if (required) problems.push(`${name} is missing`);
+    } else if (!isValidContractId(value)) {
+      problems.push(`${name} is not a valid contract ID`);
+    }
+  }
+
+  if (config.usdcContractAddress && !isValidStellarAddress(config.usdcContractAddress)) {
+    problems.push("NEXT_PUBLIC_USDC_CONTRACT_ADDRESS is not a valid Stellar address");
+  }
+  if (config.splitterWasmHash && !/^[0-9a-fA-F]{64}$/.test(config.splitterWasmHash)) {
+    problems.push("NEXT_PUBLIC_SPLITTER_WASM_HASH must be a 64-character hex hash");
+  }
+  if (!config.pinataGateway) problems.push("NEXT_PUBLIC_PINATA_GATEWAY is missing");
+  if (config.isDevelopment === false && !config.indexerUrl) {
+    problems.push("NEXT_PUBLIC_INDEXER_URL is missing");
+  }
+
+  return problems;
+}
+
 export function assertConfig() {
-  const missing: string[] = [];
-  if (!config.contractId) missing.push("NEXT_PUBLIC_CONTRACT_ID");
-  if (!config.launchpadContractId)
-    missing.push("NEXT_PUBLIC_LAUNCHPAD_CONTRACT_ID");
-  if (!config.pinataGateway) missing.push("NEXT_PUBLIC_PINATA_GATEWAY");
-  if (missing.length > 0) {
-    console.warn(
-      `[Afristore] Missing environment variables: ${missing.join(", ")}`,
-    );
+  const problems = validateConfig();
+  if (problems.length > 0) {
+    console.warn(`[Afristore] Configuration problems: ${problems.join("; ")}`);
   }
 }
