@@ -17,9 +17,11 @@ import {
 
 const wrapper =
   (publicKey: string | null) =>
-  ({ children }: { children: ReactNode }) => (
-    <SettingsProvider publicKey={publicKey}>{children}</SettingsProvider>
-  );
+  function Wrapper({ children }: { children: ReactNode }) {
+    return (
+      <SettingsProvider publicKey={publicKey}>{children}</SettingsProvider>
+    );
+  };
 
 describe("SettingsProvider (#1365)", () => {
   beforeEach(() => {

@@ -1051,7 +1051,7 @@ fn test_init_twice_fails_and_preserves_config() {
     assert_eq!(staking.get_reward_rate(), 1_000_000i128);
 }
 
-/// Zero and negative reward rates are rejected with `InvalidDuration`.
+/// Zero and negative reward rates are rejected with `InvalidRewardRate`.
 #[test]
 fn test_init_rejects_non_positive_reward_rate() {
     let (env, staking) = setup_uninitialized();
@@ -1064,7 +1064,7 @@ fn test_init_rejects_non_positive_reward_rate() {
             .try_init(&admin, &nft, &reward_token, &rate)
             .unwrap_err()
             .unwrap();
-        assert_eq!(err, StakingError::InvalidDuration.into());
+        assert_eq!(err, StakingError::InvalidRewardRate.into());
     }
     assert_eq!(staking.get_admin(), None);
 }

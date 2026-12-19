@@ -602,6 +602,11 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::AuctionExpired);
         }
 
+        // The creator must not inflate bids on their own auction.
+        if bidder == auction.creator {
+            panic_with_error!(&env, MarketplaceError::Unauthorized);
+        }
+
         // Enforce minimum bid increment to prevent griefing.
         // If there's an existing bid, the new bid must exceed the current highest
         // bid by at least max((highest_bid * MIN_BID_INCREMENT_BPS) / 10_000, MIN_BID_INCREMENT_FLOOR).
@@ -1090,8 +1095,10 @@ impl MarketplaceContract {
             token.transfer(&env.current_contract_address(), &royalty_receiver, &royalty);
             payout -= royalty;
             #[allow(deprecated)]
-            env.events()
-                .publish((crate::events::ROYALTY_PAID,), (royalty_receiver.clone(), royalty));
+            env.events().publish(
+                (crate::events::ROYALTY_PAID,),
+                (royalty_receiver.clone(), royalty),
+            );
         }
         let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
         if let Some(t) = crate::storage::get_treasury_storage(env) {

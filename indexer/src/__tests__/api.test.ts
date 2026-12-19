@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
 import { strictRateLimiter } from '../api/rate-limit-middleware.js';
@@ -86,6 +87,13 @@ import router, { eventMatchesWallet } from '../api/routes';
 const app = express();
 app.use(express.json());
 app.use(router);
+
+// Reset the actual middleware's loopback counters between independent API
+// tests. Rate-limit behavior itself is covered by the dedicated suites.
+beforeEach(() => {
+  strictRateLimiter.resetKey(ipKeyGenerator('::ffff:127.0.0.1'));
+  strictRateLimiter.resetKey(ipKeyGenerator('127.0.0.1'));
+});
 
 const walletKp = Keypair.random();
 const WALLET = walletKp.publicKey();
