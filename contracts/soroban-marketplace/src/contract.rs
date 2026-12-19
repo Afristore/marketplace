@@ -258,30 +258,7 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::InvalidPrice);
         }
 
-        if amount == 0 {
-            panic_with_error!(&env, MarketplaceError::InvalidAmount);
-        }
-        if amount != 1 && Self::is_erc721_collection(&env, &collection, token_id) {
-            panic_with_error!(&env, MarketplaceError::InvalidAmount);
-        }
-
-        let recipients_len = recipients.len();
-        // Empty recipient arrays are an invalid split configuration; reject with InvalidSplit.
-        if recipients_len == 0 {
-            panic_with_error!(&env, MarketplaceError::InvalidSplit);
-        }
-        if recipients_len > 4 {
-            panic_with_error!(&env, MarketplaceError::TooManyRecipients);
-        }
-
-        let mut total_percentage = 0;
-        for i in 0..recipients_len {
-            total_percentage += recipients.get(i).unwrap().percentage;
-        }
-
-        if total_percentage != 100 {
-            panic_with_error!(&env, MarketplaceError::InvalidSplit);
-        }
+        Self::validate_amount_and_recipients(&env, &collection, token_id, amount, &recipients);
 
         if !Self::is_token_whitelisted(&env, &token) {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
@@ -566,6 +543,10 @@ impl MarketplaceContract {
         if reserve_price <= 0 {
             panic_with_error!(&env, MarketplaceError::InvalidPrice);
         }
+        // Same amount / split rules as `create_listing`: an empty or
+        // over-allocated split would otherwise lock the winning bid in
+        // `finalize_auction`.
+        Self::validate_amount_and_recipients(&env, &collection, token_id, amount, &recipients);
         if !Self::is_token_whitelisted(&env, &token) {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
@@ -1130,6 +1111,46 @@ impl MarketplaceContract {
             if amt > 0 {
                 token.transfer(&env.current_contract_address(), &r.address, &amt);
             }
+        }
+    }
+
+    /// Shared sale-parameter validation for `create_listing` and
+    /// `create_auction`:
+    /// - `amount` must be non-zero, and exactly `1` for an ERC-721 collection;
+    /// - `recipients` must hold between 1 and 4 entries whose percentages sum
+    ///   to exactly 100.
+    fn validate_amount_and_recipients(
+        env: &Env,
+        collection: &Address,
+        token_id: u64,
+        amount: u64,
+        recipients: &Vec<Recipient>,
+    ) {
+        if amount == 0 {
+            panic_with_error!(env, MarketplaceError::InvalidAmount);
+        }
+        if amount != 1 && Self::is_erc721_collection(env, collection, token_id) {
+            panic_with_error!(env, MarketplaceError::InvalidAmount);
+        }
+
+        let recipients_len = recipients.len();
+        // Empty recipient arrays are an invalid split configuration; reject with InvalidSplit.
+        if recipients_len == 0 {
+            panic_with_error!(env, MarketplaceError::InvalidSplit);
+        }
+        if recipients_len > 4 {
+            panic_with_error!(env, MarketplaceError::TooManyRecipients);
+        }
+
+        let mut total_percentage: u32 = 0;
+        for recipient in recipients.iter() {
+            total_percentage = total_percentage
+                .checked_add(recipient.percentage)
+                .unwrap_or_else(|| panic_with_error!(env, MarketplaceError::InvalidSplit));
+        }
+
+        if total_percentage != 100 {
+            panic_with_error!(env, MarketplaceError::InvalidSplit);
         }
     }
 
