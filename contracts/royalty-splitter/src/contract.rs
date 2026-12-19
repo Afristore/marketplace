@@ -33,9 +33,23 @@ impl RoyaltySplitter {
             panic_with_error!(&env, SplitterError::LengthMismatch);
         }
 
+        for i in 0..beneficiaries.len() {
+            let addr = beneficiaries.get(i).unwrap();
+            for j in (i + 1)..beneficiaries.len() {
+                if beneficiaries.get(j).unwrap() == addr {
+                    panic_with_error!(&env, SplitterError::DuplicateBeneficiary);
+                }
+            }
+        }
+
         let mut total: u32 = 0;
         for share in shares.iter() {
-            total += share;
+            if share == 0 {
+                panic_with_error!(&env, SplitterError::InvalidShares);
+            }
+            total = total
+                .checked_add(share)
+                .unwrap_or_else(|| panic_with_error!(&env, SplitterError::InvalidShares));
         }
         if total != 10_000 {
             panic_with_error!(&env, SplitterError::InvalidShares);
