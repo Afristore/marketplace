@@ -992,6 +992,25 @@ describe('PUT /wallets/:address/preferences', () => {
     expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
   });
 
+  it('rejects signed challenges without a timestamp or with an expired timestamp', async () => {
+    const missingTimestamp = signChallenge(WALLET, walletKp, null);
+    const missingTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', missingTimestamp.challenge)
+      .set('x-wallet-signature', missingTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(missingTimestampRes.status).toBe(401);
+
+    const expiredTimestamp = signChallenge(WALLET, walletKp, Date.now() - 6 * 60 * 1000);
+    const expiredTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', expiredTimestamp.challenge)
+      .set('x-wallet-signature', expiredTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(expiredTimestampRes.status).toBe(401);
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
   it('returns 401 when signature does not match the path address', async () => {
     const other = Keypair.random();
     const auth = signChallenge(WALLET, other);
