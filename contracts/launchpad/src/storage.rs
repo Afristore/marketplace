@@ -26,11 +26,11 @@ pub fn get_admin(env: &Env) -> Option<Address> {
     env.storage().instance().get(&DataKey::Admin)
 }
 
-pub fn set_platform_fee(env: &Env, receiver: &Address, bps: u32) {
+pub fn set_platform_fee(env: &Env, receiver: &Address, fee: u32) {
     env.storage()
         .instance()
         .set(&DataKey::PlatformFeeReceiver, receiver);
-    env.storage().instance().set(&DataKey::PlatformFeeBps, &bps);
+    env.storage().instance().set(&DataKey::PlatformFeeBps, &fee);
 }
 
 pub fn get_platform_fee(env: &Env) -> (Address, u32) {
