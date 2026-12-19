@@ -1,5 +1,7 @@
 import { Router, Request, Response } from 'express';
 import axios from 'axios';
+import { z } from 'zod';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import prisma from '../db.js';
 import redis from '../redis.js';
 import { cacheMiddleware } from './cache-middleware.js';
@@ -129,6 +131,70 @@ export function parseListPage(query: { limit?: unknown; offset?: unknown }): { t
         ? Math.min(Math.floor(rawOffset), LIST_MAX_OFFSET)
         : 0;
     return { take, skip };
+}
+
+const CHALLENGE_MAX_AGE_MS = 5 * 60 * 1000;
+
+export function isValidStellarPublicKey(address: string): boolean {
+    return typeof address === 'string' && StrKey.isValidEd25519PublicKey(address);
+}
+
+/**
+ * SEP-10-style signed challenge: client sends `x-wallet-challenge` (must bind
+ * the path address and a recent timestamp) and `x-wallet-signature` (base64
+ * ed25519 signature over the challenge by that address).
+ */
+function verifyWalletChallenge(
+    address: string,
+    challenge: string | undefined,
+    signature: string | undefined,
+): { ok: true } | { ok: false; status: number; error: string } {
+    if (!challenge || !signature) {
+        return { ok: false, status: 401, error: 'Missing signed wallet challenge' };
+    }
+    if (!isValidStellarPublicKey(address)) {
+        return { ok: false, status: 400, error: 'Invalid Stellar public key' };
+    }
+    if (!challenge.includes(address)) {
+        return { ok: false, status: 401, error: 'Challenge does not match address' };
+    }
+    const tsMatch = challenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
+    if (tsMatch) {
+        const ts = Number(tsMatch[1]);
+        if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
+            return { ok: false, status: 401, error: 'Challenge expired' };
+        }
+    }
+    try {
+        const keypair = Keypair.fromPublicKey(address);
+        const msg = Buffer.from(challenge, 'utf8');
+        const sig = Buffer.from(signature, 'base64');
+        if (sig.length !== 64 || !keypair.verify(msg, sig)) {
+            return { ok: false, status: 401, error: 'Challenge signature mismatch' };
+        }
+    } catch {
+        return { ok: false, status: 401, error: 'Challenge signature mismatch' };
+    }
+    return { ok: true };
+}
+
+const preferencesBodySchema = z
+    .object({
+        theme: z.enum(['light', 'dark', 'system']).optional(),
+        currency: z.enum(['XLM', 'USDC', 'EUR', 'NGN']).optional(),
+        // Strict boolean — rejects Boolean("false") style coercion.
+        priceAlerts: z.boolean().optional(),
+        language: z.string().min(2).max(16).optional(),
+    })
+    .strict();
+
+function zodFieldErrors(error: z.ZodError): Record<string, string> {
+    const fields: Record<string, string> = {};
+    for (const issue of error.issues) {
+        const key = issue.path.join('.') || '_';
+        if (!fields[key]) fields[key] = issue.message;
+    }
+    return fields;
 }
 
 async function getCached<T>(key: string, ttl: number, fetcher: () => Promise<T>): Promise<T> {
@@ -314,7 +380,7 @@ router.get('/auctions', async (req: Request, res: Response) => {
             prisma.auction.count({ where }),
         ]);
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch auctions' });
@@ -355,11 +421,7 @@ router.get('/offers', async (req: Request, res: Response) => {
         if (offerer) where.offerer = offerer as string;
         if (status) where.status = status as string;
 
-        const take = Number(limit) > 0 ? Math.min(Number(limit), 1000) : 50;
-        const rawOffset = Number(offset || 0);
-        const skip = Number.isFinite(rawOffset) && rawOffset > 0
-            ? Math.min(rawOffset, 10_000)
-            : undefined;
+        const { take, skip } = parseListPage({ limit, offset });
 
         let ownerListings: any[] | null = null;
         if (owner) {
@@ -373,7 +435,7 @@ router.get('/offers', async (req: Request, res: Response) => {
                 },
             });
             if (ownerListings.length === 0) {
-                return res.json({ offers: [], total: 0 });
+                return res.json({ items: [], total: 0 });
             }
             where.listingId = { in: ownerListings.map((l) => l.listingId) };
         }
@@ -408,7 +470,7 @@ router.get('/offers', async (req: Request, res: Response) => {
             listing: listingsById.get(o.listingId.toString()) ?? null,
         }));
 
-        res.json({ offers: serialize(enriched), total });
+        res.json({ items: serialize(enriched), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch offers' });
@@ -453,7 +515,7 @@ router.get('/collections', cacheMiddleware(60), async (req: Request, res: Respon
         );
         const total = await prisma.collection.count({ where });
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch collections' });
@@ -476,7 +538,7 @@ router.get('/creators/:address/collections', async (req: Request, res: Response)
             prisma.collection.count({ where }),
         ]);
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch creator collections' });
@@ -499,7 +561,7 @@ router.get('/wallets/:address/staked', async (req: Request, res: Response) => {
       prisma.stakedNFT.count({ where }),
     ]);
     res.setHeader('X-Total-Count', String(total));
-    res.json(serialize(staked));
+    res.json({ items: serialize(staked), total });
   } catch (err) {
     console.error('Error details:', err);
     res.status(500).json({ error: 'Failed to fetch staked NFTs' });
@@ -798,25 +860,48 @@ router.get('/wallets/:address/preferences', async (req: Request, res: Response) 
     }
 });
 
-// PUT /wallets/:address/preferences — update user settings
-router.put('/wallets/:address/preferences', async (req: Request, res: Response) => {
+// PUT /wallets/:address/preferences — update user settings (signed challenge + zod)
+router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Request, res: Response) => {
     const address = req.params.address as string;
-    const { theme, currency, priceAlerts, language } = req.body || {};
+
+    if (!isValidStellarPublicKey(address)) {
+        return res.status(400).json({ error: 'Invalid Stellar public key' });
+    }
+
+    const auth = verifyWalletChallenge(
+        address,
+        req.get('x-wallet-challenge'),
+        req.get('x-wallet-signature'),
+    );
+    if (!auth.ok) {
+        return res.status(auth.status).json({ error: auth.error });
+    }
+
+    const parsed = preferencesBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+        return res.status(400).json({
+            error: 'Invalid preferences payload',
+            fields: zodFieldErrors(parsed.error),
+        });
+    }
+
+    const { theme, currency, priceAlerts, language } = parsed.data;
+    const update: Record<string, unknown> = {};
+    if (theme !== undefined) update.theme = theme;
+    if (currency !== undefined) update.currency = currency;
+    if (priceAlerts !== undefined) update.priceAlerts = priceAlerts;
+    if (language !== undefined) update.language = language;
+
     try {
         const preferences = await prisma.userPreferences.upsert({
             where: { walletAddress: address },
-            update: { 
-                theme: theme !== undefined ? String(theme) : undefined, 
-                currency: currency !== undefined ? String(currency) : undefined, 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : undefined,
-                language: language !== undefined ? String(language) : undefined,
-            },
-            create: { 
-                walletAddress: address, 
-                theme: theme !== undefined ? String(theme) : "dark", 
-                currency: currency !== undefined ? String(currency) : "XLM", 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : false,
-                language: language !== undefined ? String(language) : "en",
+            update,
+            create: {
+                walletAddress: address,
+                theme: theme ?? "dark",
+                currency: currency ?? "XLM",
+                priceAlerts: priceAlerts ?? false,
+                language: language ?? "en",
             },
         });
         res.json(preferences);

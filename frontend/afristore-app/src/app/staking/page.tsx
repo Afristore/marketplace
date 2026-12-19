@@ -83,13 +83,26 @@ function StakingPageContent() {
         return;
       }
       setActiveCollection(trimmed);
-      setPoolAddress(pool);
-      const [cfg, stakedTotal] = await Promise.all([
+      const [cfgResult, stakedResult] = await Promise.allSettled([
         getStakingPoolConfig(pool),
         import("@/lib/staking").then((m) => m.totalStaked(pool)),
       ]);
-      setPoolConfig(cfg);
-      setPoolStakedCount(stakedTotal);
+      if (cfgResult.status === "rejected") {
+        setPoolAddress(null);
+        setPoolConfig(null);
+        setError(
+          cfgResult.reason instanceof Error
+            ? `Staking pool config is unreadable: ${cfgResult.reason.message}`
+            : "Staking pool config is unreadable",
+        );
+        return;
+      }
+      // Only expose the pool once config resolved — avoids poolConfig! crashes.
+      setPoolConfig(cfgResult.value);
+      setPoolAddress(pool);
+      if (stakedResult.status === "fulfilled") {
+        setPoolStakedCount(stakedResult.value);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load staking pool");
     } finally {
@@ -114,7 +127,17 @@ function StakingPageContent() {
       );
       if (res.ok) {
         const data = await res.json();
-        const mapped = (data || [])
+        const rows: Array<{
+          tokenAddress: string;
+          tokenId: string;
+          stakedAt: string;
+          rewardsEarned?: string;
+        }> = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.items)
+            ? data.items
+            : [];
+        const mapped = rows
           .filter(
             (item: { tokenAddress: string }) =>
               item.tokenAddress === activeCollection,
