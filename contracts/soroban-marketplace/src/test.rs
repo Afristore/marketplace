@@ -1666,6 +1666,59 @@ fn test_outbid_refund_logic_check() {
 }
 
 #[test]
+fn test_auction_creator_cannot_bid_or_outbid() {
+    let (env, client, creator, buyer, token_id, contract_id, collection_id) = setup();
+    client.set_admin(&creator);
+    client.add_token_to_whitelist(&token_id);
+    let id = client.create_auction(
+        &creator,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &1_000_000,
+        &3600,
+        &valid_recipients(&env, &creator),
+    );
+
+    let token = TokenClient::new(&env, &token_id);
+    let creator_balance = token.balance(&creator);
+    let buyer_balance = token.balance(&buyer);
+    let escrow_balance = token.balance(&contract_id);
+    let unauthorized = soroban_sdk::Error::from_contract_error(
+        crate::types::MarketplaceError::Unauthorized as u32,
+    );
+
+    let err = client
+        .try_place_bid(&creator, &id, &1_000_000)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, unauthorized);
+    let auction = client.get_auction(&id);
+    assert_eq!(auction.highest_bid, 0);
+    assert_eq!(auction.highest_bidder, None);
+    assert_eq!(token.balance(&creator), creator_balance);
+    assert_eq!(token.balance(&buyer), buyer_balance);
+    assert_eq!(token.balance(&contract_id), escrow_balance);
+
+    // A legitimate bid still succeeds, but the creator cannot outbid it or
+    // trigger a refund of its escrowed funds.
+    client.place_bid(&buyer, &id, &1_500_000);
+    let err = client
+        .try_place_bid(&creator, &id, &2_000_000)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, unauthorized);
+    let auction = client.get_auction(&id);
+    assert_eq!(auction.highest_bid, 1_500_000);
+    assert_eq!(auction.highest_bidder, Some(buyer.clone()));
+    assert_eq!(auction.status, crate::types::AuctionStatus::Active);
+    assert_eq!(token.balance(&creator), creator_balance);
+    assert_eq!(token.balance(&buyer), buyer_balance - 1_500_000);
+    assert_eq!(token.balance(&contract_id), escrow_balance + 1_500_000);
+}
+
+#[test]
 fn test_place_bid_refunds_previous_highest_bidder() {
     let (env, client, artist, buyer1, token_id, contract_id, collection_id) = setup();
     let buyer2 = Address::generate(&env);

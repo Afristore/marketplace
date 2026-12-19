@@ -152,22 +152,29 @@ function verifyWalletChallenge(
     if (!challenge || !signature) {
         return { ok: false, status: 401, error: 'Missing signed wallet challenge' };
     }
+    let decodedChallenge: string;
+    try {
+        decodedChallenge = decodeURIComponent(challenge);
+    } catch {
+        return { ok: false, status: 401, error: 'Invalid signed wallet challenge' };
+    }
     if (!isValidStellarPublicKey(address)) {
         return { ok: false, status: 400, error: 'Invalid Stellar public key' };
     }
-    if (!challenge.includes(address)) {
+    if (!decodedChallenge.includes(address)) {
         return { ok: false, status: 401, error: 'Challenge does not match address' };
     }
-    const tsMatch = challenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
-    if (tsMatch) {
-        const ts = Number(tsMatch[1]);
-        if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
-            return { ok: false, status: 401, error: 'Challenge expired' };
-        }
+    const tsMatch = decodedChallenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
+    if (!tsMatch) {
+        return { ok: false, status: 401, error: 'Challenge timestamp missing' };
+    }
+    const ts = Number(tsMatch[1]);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
+        return { ok: false, status: 401, error: 'Challenge expired' };
     }
     try {
         const keypair = Keypair.fromPublicKey(address);
-        const msg = Buffer.from(challenge, 'utf8');
+        const msg = Buffer.from(decodedChallenge, 'utf8');
         const sig = Buffer.from(signature, 'base64');
         if (sig.length !== 64 || !keypair.verify(msg, sig)) {
             return { ok: false, status: 401, error: 'Challenge signature mismatch' };

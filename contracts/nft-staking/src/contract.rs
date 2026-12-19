@@ -25,7 +25,7 @@ impl NftStaking {
             panic_with_error!(&env, StakingError::AlreadyInitialized);
         }
         if reward_rate <= 0 {
-            panic_with_error!(&env, StakingError::InvalidDuration);
+            panic_with_error!(&env, StakingError::InvalidRewardRate);
         }
         if reward_rate > MAX_REWARD_RATE {
             panic_with_error!(&env, StakingError::RewardRateTooHigh);
