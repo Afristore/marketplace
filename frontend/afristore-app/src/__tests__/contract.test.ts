@@ -604,18 +604,35 @@ describe("marketplace ABI conformance (#1366)", () => {
   const recipients = [{ address: SERIALIZE_ARTIST, percentage: 100 }];
 
   /** Every marketplace write entry point, invoked with representative inputs. */
-  const entryPoints: Array<[string, () => Promise<unknown>]> = [
+  const entryPoints: Array<
+    [string, () => Promise<unknown>, Record<number, unknown>]
+  > = [
     [
       "create_listing",
       () =>
         createListing(SERIALIZE_ARTIST, 1, DEFAULT_TOKEN.address, SERIALIZE_COLLECTION, 5, 3, recipients),
+      {
+        0: SERIALIZE_ARTIST,
+        1: 10_000_000n,
+        2: DEFAULT_TOKEN.symbol,
+        3: DEFAULT_TOKEN.address,
+        4: SERIALIZE_COLLECTION,
+        5: 5n,
+        6: 3n,
+      },
     ],
     [
       "update_listing",
       () => updateListing(SERIALIZE_ARTIST, 9, 2, DEFAULT_TOKEN.address, recipients),
+      {
+        0: SERIALIZE_ARTIST,
+        1: 9n,
+        2: 20_000_000n,
+        3: DEFAULT_TOKEN.address,
+      },
     ],
-    ["buy_artwork", () => buyArtwork(SERIALIZE_BUYER, 42)],
-    ["cancel_listing", () => cancelListing(SERIALIZE_ARTIST, 42)],
+    ["buy_artwork", () => buyArtwork(SERIALIZE_BUYER, 42), { 0: SERIALIZE_BUYER, 1: 42n }],
+    ["cancel_listing", () => cancelListing(SERIALIZE_ARTIST, 42), { 0: SERIALIZE_ARTIST, 1: 42n }],
     [
       "create_auction",
       () =>
@@ -629,19 +646,36 @@ describe("marketplace ABI conformance (#1366)", () => {
           3600,
           recipients,
         ),
+      {
+        0: SERIALIZE_ARTIST,
+        1: DEFAULT_TOKEN.address,
+        2: SERIALIZE_COLLECTION,
+        3: 7n,
+        4: 1n,
+        5: 20_000_000n,
+        6: 3600n,
+      },
     ],
-    ["place_bid", () => placeBid(SERIALIZE_BUYER, 3, 1.5)],
-    ["finalize_auction", () => finalizeAuction(SERIALIZE_BUYER, 3)],
-    ["cancel_auction", () => cancelAuction(SERIALIZE_ARTIST, 3)],
-    ["make_offer", () => makeOffer(SERIALIZE_BUYER, 9, 1, DEFAULT_TOKEN.address)],
-    ["withdraw_offer", () => withdrawOffer(SERIALIZE_BUYER, 4)],
-    ["accept_offer", () => acceptOffer(SERIALIZE_ARTIST, 4)],
-    ["reject_offer", () => rejectOffer(SERIALIZE_ARTIST, 4)],
+    [
+      "place_bid",
+      () => placeBid(SERIALIZE_BUYER, 3, 1.5),
+      { 0: SERIALIZE_BUYER, 1: 3n, 2: 15_000_000n },
+    ],
+    ["finalize_auction", () => finalizeAuction(SERIALIZE_BUYER, 3), { 0: SERIALIZE_BUYER, 1: 3n }],
+    ["cancel_auction", () => cancelAuction(SERIALIZE_ARTIST, 3), { 0: SERIALIZE_ARTIST, 1: 3n }],
+    [
+      "make_offer",
+      () => makeOffer(SERIALIZE_BUYER, 9, 1, DEFAULT_TOKEN.address),
+      { 0: SERIALIZE_BUYER, 1: 9n, 2: 10_000_000n, 3: DEFAULT_TOKEN.address },
+    ],
+    ["withdraw_offer", () => withdrawOffer(SERIALIZE_BUYER, 4), { 0: SERIALIZE_BUYER, 1: 4n }],
+    ["accept_offer", () => acceptOffer(SERIALIZE_ARTIST, 4), { 0: SERIALIZE_ARTIST, 1: 4n }],
+    ["reject_offer", () => rejectOffer(SERIALIZE_ARTIST, 4), { 0: SERIALIZE_ARTIST, 1: 4n }],
   ];
 
   it.each(entryPoints)(
-    "%s encodes the same arguments, order and ScVal types as the Rust signature",
-    async (method, run) => {
+    "%s encodes the same argument positions and ScVal types as the Rust signature",
+    async (method, run, expectedPositions) => {
       const rustParams = rustSigs.get(method);
       expect(rustParams).toBeDefined();
 
@@ -653,6 +687,9 @@ describe("marketplace ABI conformance (#1366)", () => {
       expect(args.map((a) => a.switch().name)).toEqual(
         rustParams!.map(([, type]) => rustTypeToScVal(type)),
       );
+      for (const [position, value] of Object.entries(expectedPositions)) {
+        expect(scValToNative(args[Number(position)])).toEqual(value);
+      }
     },
   );
 
