@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
 import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
+import { strictRateLimiter } from '../api/rate-limit-middleware.js';
 
 // ── Mock Prisma before importing the router ───────────────────────────────────
 
@@ -89,10 +90,15 @@ app.use(router);
 const walletKp = Keypair.random();
 const WALLET = walletKp.publicKey();
 
-function signChallenge(address: string = WALLET, kp: Keypair = walletKp): { challenge: string; signature: string } {
-  const challenge = `afristore-preferences-auth\nAddress: ${address}\nTimestamp: ${Date.now()}`;
+function signChallenge(
+  address: string = WALLET,
+  kp: Keypair = walletKp,
+  timestamp: number | null = Date.now(),
+): { challenge: string; signature: string } {
+  const timestampLine = timestamp === null ? '' : `\nTimestamp: ${timestamp}`;
+  const challenge = `afristore-preferences-auth\nAddress: ${address}${timestampLine}`;
   const signature = kp.sign(Buffer.from(challenge, 'utf8')).toString('base64');
-  return { challenge, signature };
+  return { challenge: encodeURIComponent(challenge), signature };
 }
 
 describe('lending endpoints under the production /api mount', () => {
@@ -937,6 +943,25 @@ describe('PUT /wallets/:address/preferences', () => {
 
     expect(res.status).toBe(400);
     expect(res.body.fields?.priceAlerts).toBeDefined();
+  });
+
+  it('rejects invalid preference field types and overlong language values', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 1, currency: 123, language: 'x'.repeat(17) });
+
+    expect(res.status).toBe(400);
+    expect(res.body.fields).toEqual(
+      expect.objectContaining({
+        theme: expect.any(String),
+        currency: expect.any(String),
+        language: expect.any(String),
+      }),
+    );
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
   });
 
   it('rejects invalid currency and theme values', async () => {

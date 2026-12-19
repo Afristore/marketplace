@@ -19,6 +19,12 @@ import {
 } from "@/lib/indexer";
 
 jest.mock("axios");
+jest.mock("@/lib/freighter", () => ({
+  signWalletChallenge: jest.fn().mockResolvedValue({
+    challenge: "afristore preferences\nTimestamp: 1234567890123",
+    signature: "signed-challenge",
+  }),
+}));
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 describe("getWalletActivity", () => {
@@ -360,6 +366,17 @@ describe("preferences and stats error handling", () => {
       await expect(
         putWalletPreferences("GWALLET", { theme: "dark" }),
       ).rejects.toThrow("Save failed");
+      expect(mockedAxios.put).toHaveBeenCalledWith(
+        expect.any(String),
+        { theme: "dark" },
+        expect.objectContaining({
+          headers: {
+            "x-wallet-challenge":
+              "afristore%20preferences%0ATimestamp%3A%201234567890123",
+            "x-wallet-signature": "signed-challenge",
+          },
+        }),
+      );
     } catch (error) {
       console.error("Test failed:", error);
       throw error;

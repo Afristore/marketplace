@@ -532,7 +532,7 @@ export async function putWalletPreferences(
       timeout: DEFAULT_TIMEOUT_MS,
       validateStatus: (s) => s < 400,
       headers: {
-        "x-wallet-challenge": auth.challenge,
+        "x-wallet-challenge": encodeURIComponent(auth.challenge),
         "x-wallet-signature": auth.signature,
       },
     });
