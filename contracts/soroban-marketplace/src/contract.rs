@@ -117,7 +117,7 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
         if bps > 1000 {
-            panic_with_error!(&env, MarketplaceError::InvalidPrice);
+            panic_with_error!(&env, MarketplaceError::InvalidFee);
         }
         crate::storage::set_protocol_fee_bps_storage(&env, bps);
     }
@@ -160,17 +160,13 @@ impl MarketplaceContract {
     pub fn revoke_artist(env: Env, artist: Address) {
         Self::require_admin(&env);
         set_artist_revocation_storage(&env, &artist);
-        #[allow(deprecated)]
-        env.events()
-            .publish((crate::events::ARTIST_REVOKED,), artist);
+        crate::events::ArtistRevokedEvent { artist }.publish(&env);
     }
 
     pub fn reinstate_artist(env: Env, artist: Address) {
         Self::require_admin(&env);
         remove_artist_revocation_storage(&env, &artist);
-        #[allow(deprecated)]
-        env.events()
-            .publish((crate::events::ARTIST_REINSTATED,), artist);
+        crate::events::ArtistReinstatedEvent { artist }.publish(&env);
     }
 
     pub fn is_artist_revoked(env: Env, artist: Address) -> bool {
@@ -670,8 +666,11 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::AuctionAlreadyFinalized);
         }
 
-        // Time check
-        if env.ledger().timestamp() < auction.end_time && caller != auction.creator {
+        // Time check: once a bid exists, nobody (including the creator) may
+        // finalize before end_time. With no bids, only the creator may end early.
+        if env.ledger().timestamp() < auction.end_time
+            && (auction.highest_bidder.is_some() || caller != auction.creator)
+        {
             release_auction_lock(&env, auction_id);
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
@@ -1090,6 +1089,9 @@ impl MarketplaceContract {
             let royalty = amount * royalty_bps as i128 / 10_000;
             token.transfer(&env.current_contract_address(), &royalty_receiver, &royalty);
             payout -= royalty;
+            #[allow(deprecated)]
+            env.events()
+                .publish((crate::events::ROYALTY_PAID,), (royalty_receiver.clone(), royalty));
         }
         let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
         if let Some(t) = crate::storage::get_treasury_storage(env) {

@@ -3986,20 +3986,20 @@ fn test_set_protocol_fee_max_boundary_accepted() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2)")]
+#[should_panic(expected = "Error(Contract, #29)")]
 fn test_set_protocol_fee_just_above_max_panics() {
     let (_env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
     client.set_admin(&artist);
-    // First value past the upper bound must panic InvalidPrice
+    // First value past the upper bound must panic InvalidFee
     client.set_protocol_fee(&artist, &1001u32);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2)")]
+#[should_panic(expected = "Error(Contract, #29)")]
 fn test_set_protocol_fee_u32_max_panics() {
     let (_env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
     client.set_admin(&artist);
-    // Overflow bound: the largest possible u32 must panic InvalidPrice
+    // Overflow bound: the largest possible u32 must panic InvalidFee
     client.set_protocol_fee(&artist, &u32::MAX);
 }
 

@@ -137,23 +137,20 @@ impl Launchpad {
         env: Env,
         admin: Address,
         platform_fee_receiver: Address,
-        platform_fee_bps: u32,
+        platform_fee: u32,
         platform_fee_token: Address,
     ) -> Result<(), Error> {
         if storage::is_initialized(&env) {
             return Err(Error::AlreadyInitialized);
         }
         admin.require_auth();
-        // Validate fee_bps is within reasonable bounds (max 100% = 10000 bps)
-        if platform_fee_bps > 10_000 {
+        // Flat token amount charged per deployment; cap keeps the fee sane.
+        if platform_fee > 10_000 {
             return Err(Error::InvalidFee);
         }
         storage::set_initialized(&env);
         storage::set_admin(&env, &admin);
-        if platform_fee_bps > 10_000 {
-            return Err(Error::InvalidFee);
-        }
-        storage::set_platform_fee(&env, &platform_fee_receiver, platform_fee_bps);
+        storage::set_platform_fee(&env, &platform_fee_receiver, platform_fee);
         storage::set_platform_fee_token(&env, &platform_fee_token);
         Ok(())
     }
@@ -578,14 +575,14 @@ impl Launchpad {
         Ok(())
     }
 
-    pub fn update_platform_fee(env: Env, receiver: Address, fee_bps: u32) -> Result<(), Error> {
+    pub fn update_platform_fee(env: Env, receiver: Address, fee: u32) -> Result<(), Error> {
         storage::extend_instance_ttl(&env);
         storage::require_admin(&env)?;
-        // Validate fee_bps is within reasonable bounds (max 100% = 10000 bps)
-        if fee_bps > 10_000 {
+        // Flat token amount charged per deployment; cap keeps the fee sane.
+        if fee > 10_000 {
             return Err(Error::InvalidFee);
         }
-        storage::set_platform_fee(&env, &receiver, fee_bps);
+        storage::set_platform_fee(&env, &receiver, fee);
         Ok(())
     }
 
