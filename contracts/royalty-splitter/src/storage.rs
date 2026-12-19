@@ -13,10 +13,19 @@ pub enum DataKey {
 }
 
 pub fn is_initialized(env: &Env) -> bool {
-    env.storage()
+    let initialized = env
+        .storage()
         .persistent()
         .get::<DataKey, bool>(&DataKey::Initialized)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if initialized {
+        env.storage().persistent().extend_ttl(
+            &DataKey::Initialized,
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_BUMP,
+        );
+    }
+    initialized
 }
 
 pub fn set_initialized(env: &Env) {
@@ -36,10 +45,15 @@ pub fn save_token(env: &Env, token: &Address) {
 }
 
 pub fn load_token(env: &Env) -> Address {
-    env.storage()
+    let token = env
+        .storage()
         .persistent()
         .get::<DataKey, Address>(&DataKey::Token)
-        .expect("token not set")
+        .expect("token not set");
+    env.storage()
+        .persistent()
+        .extend_ttl(&DataKey::Token, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    token
 }
 
 pub fn save_beneficiaries(env: &Env, beneficiaries: &Vec<Address>) {
@@ -54,10 +68,17 @@ pub fn save_beneficiaries(env: &Env, beneficiaries: &Vec<Address>) {
 }
 
 pub fn load_beneficiaries(env: &Env) -> Vec<Address> {
-    env.storage()
+    let beneficiaries = env
+        .storage()
         .persistent()
         .get::<DataKey, Vec<Address>>(&DataKey::Beneficiaries)
-        .expect("beneficiaries not set")
+        .expect("beneficiaries not set");
+    env.storage().persistent().extend_ttl(
+        &DataKey::Beneficiaries,
+        LEDGER_TTL_THRESHOLD,
+        LEDGER_TTL_BUMP,
+    );
+    beneficiaries
 }
 
 pub fn save_shares(env: &Env, shares: &Vec<u32>) {
@@ -68,8 +89,13 @@ pub fn save_shares(env: &Env, shares: &Vec<u32>) {
 }
 
 pub fn load_shares(env: &Env) -> Vec<u32> {
-    env.storage()
+    let shares = env
+        .storage()
         .persistent()
         .get::<DataKey, Vec<u32>>(&DataKey::Shares)
-        .expect("shares not set")
+        .expect("shares not set");
+    env.storage()
+        .persistent()
+        .extend_ttl(&DataKey::Shares, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    shares
 }
