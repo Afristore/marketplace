@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 import request from 'supertest';
 import { Keypair } from '@stellar/stellar-sdk';
+import { strictRateLimiter } from '../api/rate-limit-middleware.js';
 
 // ── Mock Prisma before importing the router ───────────────────────────────────
 
@@ -86,13 +88,25 @@ const app = express();
 app.use(express.json());
 app.use(router);
 
+// Reset the actual middleware's loopback counters between independent API
+// tests. Rate-limit behavior itself is covered by the dedicated suites.
+beforeEach(() => {
+  strictRateLimiter.resetKey(ipKeyGenerator('::ffff:127.0.0.1'));
+  strictRateLimiter.resetKey(ipKeyGenerator('127.0.0.1'));
+});
+
 const walletKp = Keypair.random();
 const WALLET = walletKp.publicKey();
 
-function signChallenge(address: string = WALLET, kp: Keypair = walletKp): { challenge: string; signature: string } {
-  const challenge = `afristore-preferences-auth\nAddress: ${address}\nTimestamp: ${Date.now()}`;
+function signChallenge(
+  address: string = WALLET,
+  kp: Keypair = walletKp,
+  timestamp: number | null = Date.now(),
+): { challenge: string; signature: string } {
+  const timestampLine = timestamp === null ? '' : `\nTimestamp: ${timestamp}`;
+  const challenge = `afristore-preferences-auth\nAddress: ${address}${timestampLine}`;
   const signature = kp.sign(Buffer.from(challenge, 'utf8')).toString('base64');
-  return { challenge, signature };
+  return { challenge: encodeURIComponent(challenge), signature };
 }
 
 describe('lending endpoints under the production /api mount', () => {
@@ -964,6 +978,25 @@ describe('PUT /wallets/:address/preferences', () => {
       .put(`/wallets/${WALLET}/preferences`)
       .send({ theme: 'dark' });
     expect(res.status).toBe(401);
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects signed challenges without a timestamp or with an expired timestamp', async () => {
+    const missingTimestamp = signChallenge(WALLET, walletKp, null);
+    const missingTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', missingTimestamp.challenge)
+      .set('x-wallet-signature', missingTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(missingTimestampRes.status).toBe(401);
+
+    const expiredTimestamp = signChallenge(WALLET, walletKp, Date.now() - 6 * 60 * 1000);
+    const expiredTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', expiredTimestamp.challenge)
+      .set('x-wallet-signature', expiredTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(expiredTimestampRes.status).toBe(401);
     expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
   });
 

@@ -18,6 +18,10 @@ import {
   fetchAuctions,
 } from "@/lib/indexer";
 
+jest.mock("@stellar/freighter-api", () => ({
+  signMessage: jest.fn(async () => ({ signedMessage: "test-signature" })),
+}));
+
 jest.mock("axios");
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 

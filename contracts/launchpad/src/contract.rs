@@ -637,8 +637,9 @@ impl Launchpad {
         storage::collection_count(&env)
     }
 
-    pub fn admin(env: Env) -> Address {
-        storage::get_admin(&env).unwrap()
+    /// Return the configured admin, or NotInitialized before initialization.
+    pub fn admin(env: Env) -> Result<Address, Error> {
+        storage::get_admin(&env).ok_or(Error::NotInitialized)
     }
 
     pub fn platform_fee(env: Env) -> (Address, u32) {

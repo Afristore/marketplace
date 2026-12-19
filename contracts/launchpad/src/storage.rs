@@ -163,7 +163,7 @@ pub fn all_collections(env: &Env) -> Vec<CollectionRecord> {
 pub fn collections_paginated(env: &Env, start: u64, limit: u64) -> Vec<CollectionRecord> {
     let count = collection_count(env);
     let mut result = Vec::new(env);
-    let end = (start + limit).min(count);
+    let end = start.saturating_add(limit).min(count);
     let mut i = start;
 
     while i < end {

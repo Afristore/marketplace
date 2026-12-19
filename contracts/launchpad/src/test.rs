@@ -95,6 +95,53 @@ fn initialize_stores_configuration() {
 }
 
 #[test]
+fn admin_returns_not_initialized_then_configured_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(Launchpad, ());
+    let client = LaunchpadClient::new(&env, &id);
+
+    assert_eq!(client.try_admin(), Err(Ok(Error::NotInitialized)));
+
+    let admin = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let token = Address::generate(&env);
+    client.initialize(&admin, &receiver, &0, &token);
+    assert_eq!(client.admin(), admin);
+}
+
+#[test]
+fn collection_pagination_saturates_at_u64_max() {
+    let env = Env::default();
+    let id = env.register(Launchpad, ());
+    let client = LaunchpadClient::new(&env, &id);
+    let creator = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(&env, &creator, &first, CollectionKind::Normal721);
+        crate::storage::record_collection(&env, &creator, &second, CollectionKind::Normal1155);
+
+        // The storage helper uses u64 even though the public ABI accepts u32.
+        let page = crate::storage::collections_paginated(&env, 1, u64::MAX);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap().address, second);
+        assert!(crate::storage::collections_paginated(&env, u64::MAX, 1).is_empty());
+        assert!(crate::storage::collections_paginated(&env, 1, 0).is_empty());
+    });
+
+    let page = client.get_collections(&1, &u32::MAX);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().address, second);
+    assert!(client.get_collections(&u32::MAX, &u32::MAX).is_empty());
+    assert_eq!(
+        client.get_collections(&0, &1).get(0).unwrap().address,
+        first
+    );
+}
+
+#[test]
 fn initialize_can_only_be_called_once() {
     let env = Env::default();
     env.mock_all_auths();
