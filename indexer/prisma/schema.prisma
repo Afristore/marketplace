@@ -140,6 +140,8 @@ model UserPreferences {
   theme         String   @default("dark")
   currency      String   @default("XLM")
   language      String   @default("en")
+  offerUpdates  Boolean  @default(true)
+  auctionEndings Boolean @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }

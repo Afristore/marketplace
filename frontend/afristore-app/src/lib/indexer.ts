@@ -460,7 +460,6 @@ export interface WalletPreferences {
   priceAlerts?: boolean;
   offerUpdates?: boolean;
   auctionEndings?: boolean;
-  language?: string;
 }
 
 /**

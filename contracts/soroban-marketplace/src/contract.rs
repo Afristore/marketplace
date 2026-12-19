@@ -543,6 +543,32 @@ impl MarketplaceContract {
         if reserve_price <= 0 {
             panic_with_error!(&env, MarketplaceError::InvalidPrice);
         }
+
+        if amount == 0 {
+            panic_with_error!(&env, MarketplaceError::InvalidAmount);
+        }
+        if amount != 1 && Self::is_erc721_collection(&env, &collection, token_id) {
+            panic_with_error!(&env, MarketplaceError::InvalidAmount);
+        }
+
+        let recipients_len = recipients.len();
+        // Empty recipient arrays are an invalid split configuration; reject with InvalidSplit.
+        if recipients_len == 0 {
+            panic_with_error!(&env, MarketplaceError::InvalidSplit);
+        }
+        if recipients_len > 4 {
+            panic_with_error!(&env, MarketplaceError::TooManyRecipients);
+        }
+
+        let mut total_percentage = 0;
+        for i in 0..recipients_len {
+            total_percentage += recipients.get(i).unwrap().percentage;
+        }
+
+        if total_percentage != 100 {
+            panic_with_error!(&env, MarketplaceError::InvalidSplit);
+        }
+
         // Same amount / split rules as `create_listing`: an empty or
         // over-allocated split would otherwise lock the winning bid in
         // `finalize_auction`.
