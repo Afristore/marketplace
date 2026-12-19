@@ -868,10 +868,59 @@ describe('GET /wallets/:address/portfolio', () => {
   });
 });
 
+describe('GET /wallets/:address/tokens', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('resolves artwork metadata for staked tokens from their indexed listing', async () => {
+    const tokenAddress = 'C_COLLECTION';
+    const listing = {
+      collection: tokenAddress,
+      nftTokenId: 7n,
+      metadataCid: 'artwork-cid',
+      title: 'Indexed title',
+      updatedAtLedger: 10,
+    };
+    mockPrisma.listing.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([listing]);
+    mockPrisma.stakedNFT.findMany.mockResolvedValue([
+      {
+        owner: WALLET,
+        tokenAddress,
+        collection: tokenAddress,
+        tokenId: 7n,
+        stakedAt: new Date('2026-01-01T00:00:00.000Z'),
+        status: 'Active',
+        rewardsEarned: '0',
+      },
+    ]);
+    mockResolveMetadataJson.mockResolvedValue({
+      title: 'Staked artwork',
+      image: 'ipfs://artwork-image-cid',
+    });
+
+    const res = await request(app).get(`/wallets/${WALLET}/tokens`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.stakedNFTs[0]).toEqual(
+      expect.objectContaining({
+        collection: tokenAddress,
+        tokenId: '7',
+        name: 'Staked artwork',
+        image: 'ipfs://artwork-image-cid',
+      }),
+    );
+    expect(mockResolveMetadataJson).toHaveBeenCalledWith('artwork-cid');
+  });
+});
+
 // ── PUT /wallets/:address/preferences (POST /settings) ───────────────────────
 
 describe('PUT /wallets/:address/preferences', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await strictRateLimiter.resetKey('127.0.0.1');
+  });
 
   it('creates a new preferences record via upsert when none exists', async () => {
     const savedPrefs = {

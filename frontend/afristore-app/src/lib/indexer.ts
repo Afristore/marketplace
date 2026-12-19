@@ -4,6 +4,7 @@
 
 import axios, { AxiosError, isAxiosError } from "axios";
 import { config } from "./config";
+import { cidToGatewayUrl } from "./ipfs";
 import type { Listing, Auction, Offer } from "./contract";
 import { signWalletChallenge } from "./freighter";
 
@@ -885,6 +886,38 @@ export interface OwnedToken {
   image?: string;
 }
 
+function normalizeOwnedToken(raw: unknown): OwnedToken | null {
+  if (!raw || typeof raw !== "object") return null;
+  const token = raw as Record<string, unknown>;
+  const metadata =
+    token.metadata && typeof token.metadata === "object"
+      ? (token.metadata as Record<string, unknown>)
+      : {};
+  const collectionAddress =
+    token.collectionAddress ?? token.tokenAddress ?? token.collection;
+  const tokenId = Number(token.tokenId ?? token.token_id ?? token.nftTokenId);
+  if (
+    typeof collectionAddress !== "string" ||
+    !collectionAddress ||
+    !Number.isSafeInteger(tokenId) ||
+    tokenId < 0
+  ) {
+    return null;
+  }
+  const name = token.name ?? token.title ?? metadata.title;
+  const image = token.image ?? metadata.image;
+  const imageUrl =
+    typeof image === "string" && image.trim()
+      ? cidToGatewayUrl(image)
+      : undefined;
+  return {
+    collectionAddress,
+    tokenId,
+    ...(typeof name === "string" ? { name } : {}),
+    ...(imageUrl ? { image: imageUrl } : {}),
+  };
+}
+
 /**
  * Fetch tokens owned by a specific wallet.
  */
@@ -895,6 +928,28 @@ export async function getOwnedTokens(publicKey: string): Promise<OwnedToken[]> {
       `/wallets/${encodeURIComponent(publicKey)}/tokens`,
     );
     if (Array.isArray(raw)) return raw as OwnedToken[];
+    if (raw && typeof raw === "object") {
+      const response = raw as Record<string, unknown>;
+      const rows = [
+        ...(Array.isArray(response.ownedListings) ? response.ownedListings : []),
+        ...(Array.isArray(response.stakedNFTs) ? response.stakedNFTs : []),
+      ];
+      const tokens = rows
+        .map(normalizeOwnedToken)
+        .filter((token): token is OwnedToken => token !== null);
+      const deduplicated = new Map<string, OwnedToken>();
+      for (const token of tokens) {
+        const key = `${token.collectionAddress}-${token.tokenId}`;
+        const existing = deduplicated.get(key);
+        deduplicated.set(key, {
+          ...existing,
+          ...token,
+          name: token.name || existing?.name,
+          image: token.image || existing?.image,
+        });
+      }
+      return [...deduplicated.values()];
+    }
     return [];
   } catch (e) {
     console.warn(

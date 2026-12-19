@@ -759,9 +759,42 @@ router.get('/wallets/:address/tokens', async (req: Request, res: Response) => {
                 where: { owner: address as string },
             }),
         ]);
+        const metadataListings = stakedNFTs.length
+            ? await prisma.listing.findMany({
+                  where: {
+                      OR: stakedNFTs.flatMap((nft) => [
+                          { collection: nft.collection, nftTokenId: nft.tokenId },
+                          { collection: nft.tokenAddress, nftTokenId: nft.tokenId },
+                      ]),
+                  },
+                  orderBy: { updatedAtLedger: 'desc' },
+              })
+            : [];
+        const stakedWithMetadata = await Promise.all(
+            stakedNFTs.map(async (nft) => {
+                const listing = metadataListings.find(
+                    (candidate) =>
+                        (candidate.collection === nft.collection ||
+                            candidate.collection === nft.tokenAddress) &&
+                        candidate.nftTokenId === nft.tokenId,
+                );
+                const metadata = listing?.metadataCid
+                    ? await getCached(
+                          `listing-metadata:${listing.metadataCid}`,
+                          METADATA_CACHE_TTL_SECONDS,
+                          () => resolveMetadataJson(listing.metadataCid),
+                      )
+                    : null;
+                return {
+                    ...nft,
+                    name: metadata?.title ?? listing?.title,
+                    image: metadata?.image,
+                };
+            }),
+        );
         res.json({
             ownedListings: serialize(ownedListings.map(mapListing)),
-            stakedNFTs: serialize(stakedNFTs),
+            stakedNFTs: serialize(stakedWithMetadata),
         });
     } catch (err) {
         console.error('Error details:', err);

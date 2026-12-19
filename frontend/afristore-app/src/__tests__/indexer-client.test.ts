@@ -421,6 +421,44 @@ describe("preferences and stats error handling", () => {
       throw error;
     }
   });
+
+  it("normalizes the indexer's listings and staked-token response for NFT consumers", async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: {
+        ownedListings: [
+          {
+            collection: "C_COLLECTION",
+            token_id: "7",
+            title: "Listed artwork",
+            image: "https://example.test/listed.png",
+          },
+        ],
+        stakedNFTs: [
+          {
+            collection: "C_COLLECTION",
+            tokenAddress: "C_COLLECTION",
+            tokenId: "8",
+            image: "ipfs://staked-image-cid",
+          },
+        ],
+      },
+      status: 200,
+    });
+
+    await expect(getOwnedTokens("GWALLET")).resolves.toEqual([
+      {
+        collectionAddress: "C_COLLECTION",
+        tokenId: 7,
+        name: "Listed artwork",
+        image: "https://example.test/listed.png",
+      },
+      {
+        collectionAddress: "C_COLLECTION",
+        tokenId: 8,
+        image: expect.stringContaining("/ipfs/staked-image-cid"),
+      },
+    ]);
+  });
 });
 
 describe("fetchListings and fetchAuctions error propagation (#1346)", () => {
