@@ -2434,3 +2434,68 @@ fn deploy_splitter_salt_isolates_addresses_across_creators_and_salts() {
         "a repeated creator and salt must be rejected"
     );
 }
+
+// ── Collection index TTL (#1431) ─────────────────────────────────────
+
+/// `record_collection` must extend the TTL of the global `CollectionCount`
+/// and the per-creator `CreatorCollectionCount` counters, not only the
+/// indexed records. If a counter were left on the minimum TTL it could be
+/// archived while the records survive, and the next deployment would read
+/// the count as `0` and overwrite `CollectionByIndex(0)`.
+#[test]
+fn record_collection_extends_ttl_on_collection_counters() {
+    use crate::types::DataKey;
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let env = Env::default();
+    let id = env.register(Launchpad, ());
+    let creator = Address::generate(&env);
+    let collection_a = Address::generate(&env);
+    let collection_b = Address::generate(&env);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(&env, &creator, &collection_a, CollectionKind::Normal721);
+
+        let persistent = env.storage().persistent();
+        let record_ttl = persistent.get_ttl(&DataKey::CollectionByIndex(0));
+        let min_ttl = env.ledger().get().min_persistent_entry_ttl;
+        assert!(
+            record_ttl > min_ttl,
+            "records must be bumped past the minimum TTL"
+        );
+
+        assert_eq!(persistent.get_ttl(&DataKey::CollectionCount), record_ttl);
+        assert_eq!(
+            persistent.get_ttl(&DataKey::CreatorCollectionCount(creator.clone())),
+            persistent.get_ttl(&DataKey::CreatorCollectionByIndex(creator.clone(), 0))
+        );
+    });
+
+    // Well past the minimum TTL, but inside the bumped TTL: the counters must
+    // still be live so the second collection lands at index 1, not index 0.
+    jump_ledger(&env, env.ledger().get().min_persistent_entry_ttl + 1);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(
+            &env,
+            &creator,
+            &collection_b,
+            CollectionKind::Normal1155,
+        );
+
+        assert_eq!(crate::storage::collection_count(&env), 2);
+        assert_eq!(crate::storage::creator_collection_count(&env, &creator), 2);
+        assert_eq!(
+            crate::storage::collection_by_index(&env, 0)
+                .unwrap()
+                .address,
+            collection_a
+        );
+        assert_eq!(
+            crate::storage::collection_by_index(&env, 1)
+                .unwrap()
+                .address,
+            collection_b
+        );
+    });
+}

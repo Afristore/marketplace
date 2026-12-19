@@ -235,12 +235,20 @@ pub fn record_collection(env: &Env, creator: &Address, address: &Address, kind: 
         &DataKey::CreatorCollectionCount(creator.clone()),
         &(creator_count + 1),
     );
+    env.storage().persistent().extend_ttl(
+        &DataKey::CreatorCollectionCount(creator.clone()),
+        TTL_THRESHOLD,
+        TTL_BUMP,
+    );
 
     // Increment global counter
     let next = global_idx + 1;
     env.storage()
         .persistent()
         .set(&DataKey::CollectionCount, &next);
+    env.storage()
+        .persistent()
+        .extend_ttl(&DataKey::CollectionCount, TTL_THRESHOLD, TTL_BUMP);
 
     // Address-based lookup — allows get_collection_by_id queries
     env.storage()
