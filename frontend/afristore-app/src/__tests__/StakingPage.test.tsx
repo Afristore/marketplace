@@ -10,12 +10,15 @@ import userEvent from "@testing-library/user-event";
 const mockStake = jest.fn();
 const mockTotalStaked = jest.fn().mockResolvedValue(5);
 const mockRefreshNFTs = jest.fn().mockResolvedValue(undefined);
+let mockCollectionQuery: string | null =
+  "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
 
 let mockTokens = [
   {
     collectionAddress: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
     tokenId: 1,
     name: "NFT #1",
+    image: "https://example.test/nft-1.png",
   },
   {
     collectionAddress: "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
@@ -30,10 +33,7 @@ let mockTokens = [
 ];
 
 const mockSearchParams = {
-  get: (key: string) =>
-    key === "collection"
-      ? "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC"
-      : null,
+  get: (key: string) => (key === "collection" ? mockCollectionQuery : null),
 };
 
 jest.mock("next/navigation", () => ({
@@ -101,6 +101,8 @@ import StakingPage from "@/app/staking/page";
 describe("StakingPage", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCollectionQuery =
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC";
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
       json: async () => [],
@@ -146,5 +148,36 @@ describe("StakingPage", () => {
 
     // Verifies data refreshed on partial success
     expect(mockRefreshNFTs).toHaveBeenCalled();
+  });
+
+  it("finds an owned collection with a deployed pool and shows staked artwork metadata", async () => {
+    mockCollectionQuery = null;
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => [
+        {
+          tokenAddress:
+            "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+          tokenId: "1",
+          stakedAt: "2026-01-01",
+          rewardsEarned: "0",
+        },
+      ],
+    } as unknown as Response);
+
+    render(<StakingPage />);
+
+    await screen.findByText("Reward Token");
+    const collectionPicker = screen.getByRole("combobox", {
+      name: "NFT collection",
+    }) as HTMLSelectElement;
+    expect(collectionPicker.value).toBe(
+      "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC",
+    );
+
+    await userEvent.click(screen.getByRole("button", { name: /staked vault/i }));
+    expect(
+      await screen.findByRole("img", { name: "NFT #1" }),
+    ).toHaveAttribute("src", "https://example.test/nft-1.png");
   });
 });

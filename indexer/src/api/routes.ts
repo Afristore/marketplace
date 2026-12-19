@@ -152,22 +152,29 @@ function verifyWalletChallenge(
     if (!challenge || !signature) {
         return { ok: false, status: 401, error: 'Missing signed wallet challenge' };
     }
+    let decodedChallenge: string;
+    try {
+        decodedChallenge = decodeURIComponent(challenge);
+    } catch {
+        return { ok: false, status: 401, error: 'Invalid signed wallet challenge' };
+    }
     if (!isValidStellarPublicKey(address)) {
         return { ok: false, status: 400, error: 'Invalid Stellar public key' };
     }
-    if (!challenge.includes(address)) {
+    if (!decodedChallenge.includes(address)) {
         return { ok: false, status: 401, error: 'Challenge does not match address' };
     }
-    const tsMatch = challenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
-    if (tsMatch) {
-        const ts = Number(tsMatch[1]);
-        if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
-            return { ok: false, status: 401, error: 'Challenge expired' };
-        }
+    const tsMatch = decodedChallenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
+    if (!tsMatch) {
+        return { ok: false, status: 401, error: 'Challenge timestamp missing' };
+    }
+    const ts = Number(tsMatch[1]);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
+        return { ok: false, status: 401, error: 'Challenge expired' };
     }
     try {
         const keypair = Keypair.fromPublicKey(address);
-        const msg = Buffer.from(challenge, 'utf8');
+        const msg = Buffer.from(decodedChallenge, 'utf8');
         const sig = Buffer.from(signature, 'base64');
         if (sig.length !== 64 || !keypair.verify(msg, sig)) {
             return { ok: false, status: 401, error: 'Challenge signature mismatch' };
@@ -752,9 +759,42 @@ router.get('/wallets/:address/tokens', async (req: Request, res: Response) => {
                 where: { owner: address as string },
             }),
         ]);
+        const metadataListings = stakedNFTs.length
+            ? await prisma.listing.findMany({
+                  where: {
+                      OR: stakedNFTs.flatMap((nft) => [
+                          { collection: nft.collection, nftTokenId: nft.tokenId },
+                          { collection: nft.tokenAddress, nftTokenId: nft.tokenId },
+                      ]),
+                  },
+                  orderBy: { updatedAtLedger: 'desc' },
+              })
+            : [];
+        const stakedWithMetadata = await Promise.all(
+            stakedNFTs.map(async (nft) => {
+                const listing = metadataListings.find(
+                    (candidate) =>
+                        (candidate.collection === nft.collection ||
+                            candidate.collection === nft.tokenAddress) &&
+                        candidate.nftTokenId === nft.tokenId,
+                );
+                const metadata = listing?.metadataCid
+                    ? await getCached(
+                          `listing-metadata:${listing.metadataCid}`,
+                          METADATA_CACHE_TTL_SECONDS,
+                          () => resolveMetadataJson(listing.metadataCid),
+                      )
+                    : null;
+                return {
+                    ...nft,
+                    name: metadata?.title ?? listing?.title,
+                    image: metadata?.image,
+                };
+            }),
+        );
         res.json({
             ownedListings: serialize(ownedListings.map(mapListing)),
-            stakedNFTs: serialize(stakedNFTs),
+            stakedNFTs: serialize(stakedWithMetadata),
         });
     } catch (err) {
         console.error('Error details:', err);
