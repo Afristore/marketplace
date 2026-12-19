@@ -905,6 +905,68 @@ fn deploy_lazy_1155_empty_name_no_state_change() {
     assert!(client.collections_by_creator(&creator).is_empty());
 }
 
+#[test]
+fn deploy_rejects_royalty_over_10000_before_fee_collection() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = LaunchpadClient::new(&env, &env.register(Launchpad, ()));
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let fee_token = Address::generate(&env);
+    client.initialize(&admin, &fee_receiver, &1u32, &fee_token);
+
+    let royalty_receiver = Address::generate(&env);
+    let salt = BytesN::from_array(&env, &[0xA1u8; 32]);
+    assert_eq!(
+        client.try_deploy_normal_721(
+            &creator,
+            &String::from_str(&env, "Invalid Royalty"),
+            &String::from_str(&env, "BAD"),
+            &1u64,
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_normal_1155(
+            &creator,
+            &String::from_str(&env, "Invalid Royalty"),
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_lazy_721(
+            &creator,
+            &BytesN::from_array(&env, &[0xA2u8; 32]),
+            &String::from_str(&env, "Invalid Royalty"),
+            &String::from_str(&env, "BAD"),
+            &1u64,
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_lazy_1155(
+            &creator,
+            &BytesN::from_array(&env, &[0xA3u8; 32]),
+            &String::from_str(&env, "Invalid Royalty"),
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(client.collection_count(), 0);
+}
+
 // ── Empty symbol validation tests (ERC-721 only) ────────────────
 //
 // ERC-1155 collections have no `symbol` field (see `deploy_normal_1155` /
@@ -2363,6 +2425,42 @@ fn has_splitter_event_topic(events: &soroban_sdk::testutils::ContractEvents, sym
             false
         }
     })
+}
+
+#[test]
+fn launchpad_admin_mutations_emit_events() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = LaunchpadClient::new(&env, &env.register(Launchpad, ()));
+    let admin = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let fee_token = Address::generate(&env);
+    client.initialize(&admin, &fee_receiver, &0u32, &fee_token);
+
+    client.set_wasm_hashes(
+        &BytesN::from_array(&env, &[0x60u8; 32]),
+        &BytesN::from_array(&env, &[0x61u8; 32]),
+        &BytesN::from_array(&env, &[0x62u8; 32]),
+        &BytesN::from_array(&env, &[0x63u8; 32]),
+    );
+    assert!(has_splitter_event_topic(&env.events().all(), "wasm_set"));
+
+    client.set_staking_wasm_hash(&BytesN::from_array(&env, &[0x64u8; 32]));
+    assert!(has_splitter_event_topic(&env.events().all(), "stk_wasm"));
+    client.set_royalty_splitter_wasm_hash(&BytesN::from_array(&env, &[0x65u8; 32]));
+    assert!(has_splitter_event_topic(&env.events().all(), "roy_wasm"));
+    client.update_platform_fee(&fee_receiver, &100u32);
+    assert!(has_splitter_event_topic(&env.events().all(), "fee_set"));
+
+    let currency = Address::generate(&env);
+    client.add_approved_currency(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "currency"));
+    client.set_platform_fee_token(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "fee_tok"));
+    client.remove_approved_currency(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "currency"));
+    client.transfer_admin(&Address::generate(&env));
+    assert!(has_splitter_event_topic(&env.events().all(), "admin_xf"));
 }
 
 #[test]

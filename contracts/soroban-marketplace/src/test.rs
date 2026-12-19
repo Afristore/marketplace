@@ -815,6 +815,29 @@ fn test_set_admin_only_once() {
 }
 
 #[test]
+fn test_admin_ttl_is_renewed_by_reads_and_admin_checks() {
+    let (env, client, admin, _, _, contract_id, _) = setup();
+    client.set_admin(&admin);
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 300_000);
+    assert_eq!(client.get_admin(), Some(admin.clone()));
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 300_000);
+    client.revoke_artist(&Address::generate(&env));
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 200_000);
+    assert_eq!(client.get_admin(), Some(admin));
+
+    env.as_contract(&contract_id, || {
+        let admin_key = crate::storage::DataKey::Admin;
+        assert!(env.storage().persistent().has(&admin_key));
+    });
+}
+
+#[test]
 fn test_add_and_remove_token_whitelist() {
     let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
     client.set_admin(&artist);
@@ -3018,6 +3041,53 @@ fn test_create_listing_royalty_bps_too_high() {
         &1u64,
         &valid_recipients(&env, &artist),
     );
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #24)")]
+fn test_purchase_rejects_collection_royalty_over_10000_bps() {
+    let (env, client, artist, buyer, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let listing_id = client.create_listing(
+        &artist,
+        &100_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &valid_recipients(&env, &artist),
+    );
+    mock_nft::MockNftClient::new(&env, &collection_id)
+        .set_royalty(&Address::generate(&env), &10_001u32);
+
+    client.buy_artwork(&buyer, &listing_id);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #24)")]
+fn test_purchase_rejects_royalty_and_fee_exceeding_amount() {
+    let (env, client, artist, buyer, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let treasury = Address::generate(&env);
+    client.set_treasury(&artist, &treasury);
+    client.set_protocol_fee(&artist, &1000u32);
+    let listing_id = client.create_listing(
+        &artist,
+        &100_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &valid_recipients(&env, &artist),
+    );
+    mock_nft::MockNftClient::new(&env, &collection_id)
+        .set_royalty(&Address::generate(&env), &10_000u32);
+
+    client.buy_artwork(&buyer, &listing_id);
 }
 
 #[test]

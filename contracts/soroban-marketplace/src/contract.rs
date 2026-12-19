@@ -48,11 +48,24 @@ impl MarketplaceContract {
         }
         admin.require_auth();
         env.storage().persistent().set(&key, &admin);
+        env.storage().persistent().extend_ttl(
+            &key,
+            crate::storage::LEDGER_TTL_THRESHOLD,
+            crate::storage::LEDGER_TTL_BUMP,
+        );
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
         let key = crate::storage::DataKey::Admin;
-        env.storage().persistent().get::<_, Address>(&key)
+        let admin = env.storage().persistent().get::<_, Address>(&key);
+        if admin.is_some() {
+            env.storage().persistent().extend_ttl(
+                &key,
+                crate::storage::LEDGER_TTL_THRESHOLD,
+                crate::storage::LEDGER_TTL_BUMP,
+            );
+        }
+        admin
     }
 
     /// Step 1 of a 2-step admin transfer: the current admin proposes a successor.
@@ -1036,6 +1049,11 @@ impl MarketplaceContract {
             .persistent()
             .get::<_, Address>(&key)
             .expect("admin not set");
+        env.storage().persistent().extend_ttl(
+            &key,
+            crate::storage::LEDGER_TTL_THRESHOLD,
+            crate::storage::LEDGER_TTL_BUMP,
+        );
         admin.require_auth();
     }
 
@@ -1085,17 +1103,40 @@ impl MarketplaceContract {
         let royalty_receiver = royalty_info.0;
         let royalty_bps = royalty_info.1;
 
-        if royalty_bps > 0 && royalty_receiver != seller.clone() {
-            let royalty = amount * royalty_bps as i128 / 10_000;
+        if royalty_bps > 10_000 {
+            panic_with_error!(env, MarketplaceError::InvalidRoyalty);
+        }
+
+        let royalty = if royalty_bps > 0 && royalty_receiver != seller.clone() {
+            amount * royalty_bps as i128 / 10_000
+        } else {
+            0
+        };
+        let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
+        let treasury = crate::storage::get_treasury_storage(env);
+        let fee = if treasury.is_some() {
+            amount * fee_bps as i128 / 10_000
+        } else {
+            0
+        };
+
+        if royalty
+            .checked_add(fee)
+            .map_or(true, |deductions| deductions > amount)
+        {
+            panic_with_error!(env, MarketplaceError::InvalidRoyalty);
+        }
+
+        if royalty > 0 {
             token.transfer(&env.current_contract_address(), &royalty_receiver, &royalty);
             payout -= royalty;
             #[allow(deprecated)]
-            env.events()
-                .publish((crate::events::ROYALTY_PAID,), (royalty_receiver.clone(), royalty));
+            env.events().publish(
+                (crate::events::ROYALTY_PAID,),
+                (royalty_receiver.clone(), royalty),
+            );
         }
-        let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
-        if let Some(t) = crate::storage::get_treasury_storage(env) {
-            let fee = amount * fee_bps as i128 / 10_000;
+        if let Some(t) = treasury {
             token.transfer(&env.current_contract_address(), &t, &fee);
             payout -= fee;
         }
