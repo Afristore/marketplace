@@ -142,9 +142,11 @@ function FilterPills({
   onSelect: (value: string | null) => void;
 }) {
   return (
-    <div className="filter-group" role="group" aria-label={label}>
-      <span className="filter-label">{label}</span>
-      <div className="filter-pills">
+    <div className="filter-group space-y-2" role="group" aria-label={label}>
+      <span className="filter-label block text-xs font-bold uppercase tracking-wider text-white/70">
+        {label}
+      </span>
+      <div className="filter-pills flex flex-wrap gap-2">
         {options.map((option) => {
           const active = selected === option.value;
           return (
@@ -153,7 +155,11 @@ function FilterPills({
               type="button"
               aria-pressed={active}
               title={option.title}
-              className={`filter-pill${active ? " active" : ""}`}
+              className={`filter-pill max-w-[14rem] truncate rounded-full border px-3 py-1.5 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
+                active
+                  ? "active border-brand-500 bg-brand-500 text-white"
+                  : "border-white/20 text-white/80 hover:bg-white/10"
+              }`}
               onClick={() => onSelect(option.value)}
             >
               {option.label}
@@ -183,7 +189,7 @@ function FilterBar({ tokens }: { tokens: TokenConfig[] }) {
   const hasFilters = filters.collection !== null || filters.tokenType !== null;
 
   return (
-    <div className="lending-filter-bar">
+    <div className="lending-filter-bar my-6 flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:gap-8">
       <FilterPills
         label="Collection"
         options={collectionOptions}
@@ -198,7 +204,11 @@ function FilterBar({ tokens }: { tokens: TokenConfig[] }) {
       />
 
       {hasFilters && (
-        <button type="button" className="filter-reset" onClick={resetFilters}>
+        <button
+          type="button"
+          className="filter-reset self-start text-sm font-semibold text-white/80 underline underline-offset-4 hover:text-white sm:self-end"
+          onClick={resetFilters}
+        >
           Clear filters
         </button>
       )}
