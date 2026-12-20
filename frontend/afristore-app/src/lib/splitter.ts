@@ -16,11 +16,26 @@ import {
   e2eMockDeployRoyaltySplitter,
   isE2eMockChain,
 } from "./e2e-chain-mock";
+import { getTokenConfigByAddress } from "@/config/tokens";
+import { assertValidSplit, type SplitterRecipient } from "./splitter-shares";
 
-export interface SplitterRecipient {
+export type { SplitterRecipient } from "./splitter-shares";
+
+/** The token a splitter pays out in, with what is needed to display amounts. */
+export interface SplitterToken {
   address: string;
-  percentage: number;
+  symbol: string;
+  decimals: number;
 }
+
+/** The splitter's undistributed balance, in the token's base units. */
+export interface PendingBalance {
+  amount: bigint;
+  token: SplitterToken;
+}
+
+/** Stellar asset contracts use 7 decimals; SEP-41 tokens report their own. */
+const DEFAULT_TOKEN_DECIMALS = 7;
 
 function getRpc(): SorobanRpc.Server {
   return new SorobanRpc.Server(config.rpcUrl, { allowHttp: false });
@@ -66,6 +81,10 @@ export async function deployRoyaltySplitter(
   recipients: SplitterRecipient[],
 ): Promise<string> {
   try {
+    // Check before deploying: if `initialize` reverted after the deploy, the
+    // new contract would be left on-chain uninitialised.
+    assertValidSplit(recipients);
+
     if (isE2eMockChain()) {
       return e2eMockDeployRoyaltySplitter(deployerPublicKey, recipients);
     }
@@ -127,23 +146,35 @@ export async function deployRoyaltySplitter(
   }
 }
 
+/**
+ * Arguments for the splitter's `initialize(token, beneficiaries, shares)`:
+ * `shares` is a `Vec<u32>` of basis points, in beneficiary order.
+ */
+export function buildInitializeArgs(
+  tokenAddress: string,
+  recipients: SplitterRecipient[],
+): xdr.ScVal[] {
+  return [
+    new Address(tokenAddress).toScVal(),
+    nativeToScVal(
+      recipients.map((r) => new Address(r.address)),
+      { type: "vec" },
+    ),
+    xdr.ScVal.scvVec(
+      recipients.map((r) => nativeToScVal(r.shareBps, { type: "u32" })),
+    ),
+  ];
+}
+
 async function initializeSplitter(
   callerPublicKey: string,
   contractId: string,
   recipients: SplitterRecipient[],
 ): Promise<void> {
-  const tokenAddress = new Address(config.usdcContractAddress || callerPublicKey);
-  const beneficiaryAddresses = recipients.map((r) => new Address(r.address));
-  const shares = recipients.map((r) => r.percentage);
-
   await invokeContract(
     callerPublicKey,
     "initialize",
-    [
-      tokenAddress.toScVal(),
-      nativeToScVal(beneficiaryAddresses, { type: "vec" }),
-      nativeToScVal(shares, { type: "vec" }),
-    ],
+    buildInitializeArgs(config.usdcContractAddress || callerPublicKey, recipients),
     false,
     contractId,
   );
@@ -168,7 +199,7 @@ export async function getSplitterRecipients(
 
     return beneficiaries.map((addr, i) => ({
       address: addr instanceof Address ? addr.toString() : String(addr),
-      percentage: Number(shares[i] || 0),
+      shareBps: Number(shares[i] || 0),
     }));
   } catch (error) {
     console.error("Failed to fetch splitter recipients:", error);
@@ -176,43 +207,95 @@ export async function getSplitterRecipients(
   }
 }
 
+function addressToString(value: unknown): string {
+  return value instanceof Address ? value.toString() : String(value);
+}
+
+/**
+ * Reads the token a splitter pays out in (`get_token`) and resolves its symbol
+ * and decimals: from the app's token config when it is a known token,
+ * otherwise from the token contract itself (SEP-41 `symbol` / `decimals`).
+ */
+export async function getSplitterToken(
+  contractId: string,
+  publicKey: string,
+): Promise<SplitterToken> {
+  const tokenVal = await invokeContract(publicKey, "get_token", [], true, contractId);
+  const address = addressToString(scValToNative(tokenVal));
+
+  const known = getTokenConfigByAddress(address);
+  if (known) {
+    return { address, symbol: known.symbol, decimals: known.decimals };
+  }
+
+  const [symbol, decimals] = await Promise.all([
+    invokeContract(publicKey, "symbol", [], true, address)
+      .then((val) => String(scValToNative(val)))
+      .catch(() => null),
+    invokeContract(publicKey, "decimals", [], true, address)
+      .then((val) => Number(scValToNative(val)))
+      .catch(() => null),
+  ]);
+
+  return {
+    address,
+    // The native asset's contract reports its symbol as "native".
+    symbol:
+      symbol === "native"
+        ? "XLM"
+        : symbol || `${address.slice(0, 4)}…${address.slice(-4)}`,
+    decimals:
+      decimals !== null && Number.isInteger(decimals) && decimals >= 0
+        ? decimals
+        : DEFAULT_TOKEN_DECIMALS,
+  };
+}
+
+/**
+ * The splitter's undistributed balance of its payout token. Token balances
+ * are `i128`, so the amount is a `bigint` in the token's base units.
+ */
 export async function getPendingBalance(
   contractId: string,
   publicKey?: string,
-): Promise<number> {
+): Promise<PendingBalance> {
   if (!publicKey) {
     throw new Error("Public key is required to fetch pending balance. Please connect your wallet.");
   }
 
-  // Token the splitter pays out in
-  const tokenVal = await invokeContract(publicKey, "get_token", [], true, contractId);
-  const tokenAddress = scValToNative(tokenVal);
-  const tokenAddressStr =
-    tokenAddress instanceof Address ? tokenAddress.toString() : String(tokenAddress);
+  const token = await getSplitterToken(contractId, publicKey);
 
-  // Splitter's current balance of that token
   const balanceVal = await invokeContract(
     publicKey,
     "balance",
     [new Address(contractId).toScVal()],
     true,
-    tokenAddressStr,
+    token.address,
   );
 
-  return scValToNative(balanceVal) as number;
+  return { amount: BigInt(scValToNative(balanceVal) as bigint | number | string), token };
 }
 
+/**
+ * Pays the splitter's balance out to its beneficiaries. `distribute` reverts
+ * with `InvalidToken` unless it is given the splitter's own payout token, so
+ * that token is used — passed in when already known, otherwise read from the
+ * splitter.
+ */
 export async function distributeRoyalties(
   userPublicKey: string,
   contractId: string,
+  tokenAddress?: string,
 ): Promise<void> {
-  const tokenAddress = new Address(config.usdcContractAddress || userPublicKey);
+  const token = new Address(
+    tokenAddress ?? (await getSplitterToken(contractId, userPublicKey)).address,
+  );
   const callerAddress = new Address(userPublicKey);
 
   await invokeContract(
     userPublicKey,
     "distribute",
-    [tokenAddress.toScVal(), callerAddress.toScVal()],
+    [token.toScVal(), callerAddress.toScVal()],
     false,
     contractId,
   );
