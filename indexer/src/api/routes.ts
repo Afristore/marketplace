@@ -264,6 +264,21 @@ const LISTINGS_SORT_ORDER_BY = new Map<string, any>([
     ['price_desc', { price: 'desc' }],
 ]);
 
+function parseNonNegativeDecimalParam(
+    value: unknown,
+    name: string,
+): { ok: true; value?: string } | { ok: false; error: string } {
+    if (value === undefined) return { ok: true };
+    if (typeof value !== 'string' || value.trim() === '') {
+        return { ok: false, error: `${name} must be a non-negative decimal string` };
+    }
+    const normalized = value.trim();
+    if (!/^\d+(\.\d+)?$/.test(normalized)) {
+        return { ok: false, error: `${name} must be a non-negative decimal string` };
+    }
+    return { ok: true, value: normalized };
+}
+
 // GET /listings?artist=&owner=&status=&category=&minPrice=&maxPrice=&search=&sort=&limit=&offset=
 router.get('/listings', async (req: Request, res: Response) => {
     const { artist, owner, status, category, limit, offset, minPrice, maxPrice, search, sort } = req.query;
@@ -274,16 +289,25 @@ router.get('/listings', async (req: Request, res: Response) => {
             });
         }
 
+        const minPriceResult = parseNonNegativeDecimalParam(minPrice, 'minPrice');
+        if (!minPriceResult.ok) {
+            return res.status(400).json({ error: minPriceResult.error });
+        }
+        const maxPriceResult = parseNonNegativeDecimalParam(maxPrice, 'maxPrice');
+        if (!maxPriceResult.ok) {
+            return res.status(400).json({ error: maxPriceResult.error });
+        }
+
         const where: any = {};
         if (artist) where.artist = artist as string;
         if (owner) where.owner = owner as string;
         if (status) where.status = status as string;
         if (category) where.category = category as string;
 
-        if (minPrice || maxPrice) {
+        if (minPriceResult.value !== undefined || maxPriceResult.value !== undefined) {
             where.price = {};
-            if (minPrice) where.price.gte = minPrice as string;
-            if (maxPrice) where.price.lte = maxPrice as string;
+            if (minPriceResult.value !== undefined) where.price.gte = minPriceResult.value;
+            if (maxPriceResult.value !== undefined) where.price.lte = maxPriceResult.value;
         }
 
         // Search against artwork title/description, artist display name,

@@ -1,7 +1,6 @@
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import rateLimit from 'express-rate-limit';
 import routes from './api/routes.js';
 import { startPolling } from './poller.js';
 import { rateLimiter } from './api/rate-limit-middleware.js';
@@ -18,14 +17,6 @@ const PORT = process.env.PORT || 4000;
 // and correctly identify client IPs.
 app.set('trust proxy', 1);
 
-const limiter = rateLimit({
-    windowMs: 60 * 1000,
-    limit: 100,
-    standardHeaders: 'draft-8',
-    legacyHeaders: false,
-    message: { error: 'Too many requests, please try again after a minute.' },
-});
-
 app.use(cors({
     origin: process.env.NODE_ENV === 'production'
         ? (process.env.CORS_ORIGIN || '').split(',').map(o => o.trim()).filter(Boolean)
@@ -33,7 +24,6 @@ app.use(cors({
     credentials: true,
 }));
 app.use(express.json());
-app.use(limiter);
 
 // Track response time metrics for all routes
 app.use(metricsMiddleware);
