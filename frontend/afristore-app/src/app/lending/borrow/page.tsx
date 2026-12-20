@@ -4,7 +4,7 @@
 
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { LendingProvider, useLendingContext } from "@/context/LendingContext";
 import {
   useActiveListings,
@@ -15,6 +15,8 @@ import { useBorrowTransaction } from "@/hooks/useBorrowTransaction";
 import { useSupportedTokens } from "@/hooks/useSupportedTokens";
 import { useWallet } from "@/hooks/useWallet";
 import { GuardButton } from "@/components/WalletGuard";
+import type { TokenConfig } from "@/config/tokens";
+import { getCollections, type IndexerCollectionRow } from "@/lib/indexer";
 
 function parseTokenAmount(value: string, decimals: number): bigint | null {
   const trimmed = value.trim();
@@ -70,54 +72,143 @@ function StatsBanner() {
 
 // ── Filters ────────────────────────────────────────────────────
 
-const COLLECTIONS = ["All", "Stellar Punks", "Lumens Apes", "Cosmo Cats"];
-const TOKEN_TYPES = ["All", "XLM", "USDC", "yXLM"];
+interface FilterOption {
+  /** Value sent to the indexer: a `C…` contract address, or null for "All". */
+  value: string | null;
+  label: string;
+  /** Full address, shown as a tooltip when the label is a display name. */
+  title?: string;
+}
 
-function FilterBar() {
+const ALL_OPTION: FilterOption = { value: null, label: "All" };
+
+function shortAddress(address: string): string {
+  return address.length > 12
+    ? `${address.slice(0, 4)}…${address.slice(-4)}`
+    : address;
+}
+
+/** A collection's display name; the indexer may not know its name yet. */
+function collectionLabel(collection: IndexerCollectionRow): string {
+  return (
+    collection.name?.trim() ||
+    collection.symbol?.trim() ||
+    shortAddress(collection.contractAddress)
+  );
+}
+
+/**
+ * Collections indexed by the indexer, as filter options keyed by contract
+ * address — the value `GET /api/lending/listings?collection=` matches against
+ * a listing's `nftContract`.
+ */
+function useCollectionOptions(): FilterOption[] {
+  const [collections, setCollections] = useState<IndexerCollectionRow[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    // getCollections never throws: on failure it resolves to no collections,
+    // and the filter falls back to "All" only.
+    void getCollections().then(({ collections: rows }) => {
+      if (active) setCollections(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  return useMemo(
+    () => [
+      ALL_OPTION,
+      ...collections.map((collection) => ({
+        value: collection.contractAddress,
+        label: collectionLabel(collection),
+        title: collection.contractAddress,
+      })),
+    ],
+    [collections],
+  );
+}
+
+function FilterPills({
+  label,
+  options,
+  selected,
+  onSelect,
+}: {
+  label: string;
+  options: FilterOption[];
+  selected: string | null;
+  onSelect: (value: string | null) => void;
+}) {
+  return (
+    <div className="filter-group space-y-2" role="group" aria-label={label}>
+      <span className="filter-label block text-xs font-bold uppercase tracking-wider text-white/70">
+        {label}
+      </span>
+      <div className="filter-pills flex flex-wrap gap-2">
+        {options.map((option) => {
+          const active = selected === option.value;
+          return (
+            <button
+              key={option.value ?? "all"}
+              type="button"
+              aria-pressed={active}
+              title={option.title}
+              className={`filter-pill max-w-[14rem] truncate rounded-full border px-3 py-1.5 text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-500 ${
+                active
+                  ? "active border-brand-500 bg-brand-500 text-white"
+                  : "border-white/20 text-white/80 hover:bg-white/10"
+              }`}
+              onClick={() => onSelect(option.value)}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function FilterBar({ tokens }: { tokens: TokenConfig[] }) {
   const { filters, setFilter, resetFilters } = useLendingContext();
-
-  const handleCollection = (c: string) =>
-    setFilter({ collection: c === "All" ? null : c });
-
-  const handleToken = (t: string) =>
-    setFilter({ tokenType: t === "All" ? null : t });
+  const collectionOptions = useCollectionOptions();
+  const tokenOptions = useMemo<FilterOption[]>(
+    () => [
+      ALL_OPTION,
+      ...tokens.map((token) => ({
+        value: token.address,
+        label: token.symbol,
+        title: token.address,
+      })),
+    ],
+    [tokens],
+  );
 
   const hasFilters = filters.collection !== null || filters.tokenType !== null;
 
   return (
-    <div className="lending-filter-bar">
-      <div className="filter-group">
-        <label className="filter-label">Collection</label>
-        <div className="filter-pills">
-          {COLLECTIONS.map((c) => (
-            <button
-              key={c}
-              className={`filter-pill${filters.collection === (c === "All" ? null : c) ? " active" : ""}`}
-              onClick={() => handleCollection(c)}
-            >
-              {c}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="filter-group">
-        <label className="filter-label">Token Type</label>
-        <div className="filter-pills">
-          {TOKEN_TYPES.map((t) => (
-            <button
-              key={t}
-              className={`filter-pill${filters.tokenType === (t === "All" ? null : t) ? " active" : ""}`}
-              onClick={() => handleToken(t)}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-      </div>
+    <div className="lending-filter-bar my-6 flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:gap-8">
+      <FilterPills
+        label="Collection"
+        options={collectionOptions}
+        selected={filters.collection}
+        onSelect={(collection) => setFilter({ collection })}
+      />
+      <FilterPills
+        label="Token Type"
+        options={tokenOptions}
+        selected={filters.tokenType}
+        onSelect={(tokenType) => setFilter({ tokenType })}
+      />
 
       {hasFilters && (
-        <button className="filter-reset" onClick={resetFilters}>
+        <button
+          type="button"
+          className="filter-reset self-start text-sm font-semibold text-white/80 underline underline-offset-4 hover:text-white sm:self-end"
+          onClick={resetFilters}
+        >
           Clear filters
         </button>
       )}
@@ -129,7 +220,7 @@ function FilterBar() {
 
 const PAGE_SIZE = 20;
 
-function BorrowListingsGrid() {
+function BorrowListingsGrid({ tokens }: { tokens: TokenConfig[] }) {
   const { filters } = useLendingContext();
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState("");
@@ -139,7 +230,6 @@ function BorrowListingsGrid() {
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   const { publicKey } = useWallet();
-  const { tokens } = useSupportedTokens();
   const { borrow, isBorrowing } = useBorrowTransaction(publicKey);
 
   useEffect(() => {
@@ -174,10 +264,14 @@ function BorrowListingsGrid() {
   const openLoanDetails = (listing: IndexedLendingListing) => {
     setSelected(listing);
     setCollateralAmount("");
+    // Start from the token the borrower filtered by, if any.
+    const preferred = filters.tokenType;
     setCollateralCurrency((current) =>
-      tokens.some((token) => token.address === current)
-        ? current
-        : (tokens[0]?.address ?? ""),
+      preferred && tokens.some((token) => token.address === preferred)
+        ? preferred
+        : tokens.some((token) => token.address === current)
+          ? current
+          : (tokens[0]?.address ?? ""),
     );
   };
 
@@ -421,6 +515,9 @@ function BorrowListingsGrid() {
 
 function BorrowPageContent() {
   const { filters } = useLendingContext();
+  // Collateral tokens the lending contract accepts (SUPPORTED_TOKENS, narrowed
+  // to the on-chain whitelist). Shared by the token filter and the borrow form.
+  const { tokens } = useSupportedTokens();
   return (
     <main className="lending-borrow-page">
       <header className="lending-page-header">
@@ -429,8 +526,11 @@ function BorrowPageContent() {
       </header>
 
       <StatsBanner />
-      <FilterBar />
-      <BorrowListingsGrid key={`${filters.collection}-${filters.tokenType}`} />
+      <FilterBar tokens={tokens} />
+      <BorrowListingsGrid
+        key={`${filters.collection}-${filters.tokenType}`}
+        tokens={tokens}
+      />
     </main>
   );
 }

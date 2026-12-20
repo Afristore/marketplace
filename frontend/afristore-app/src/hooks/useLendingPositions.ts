@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { config } from "@/lib/config";
+import { indexerApiUrl } from "@/lib/indexer-url";
 
 /** JSON returned by the indexer's borrower and lender position endpoints. */
 export interface IndexedLendingPosition {
@@ -46,7 +46,7 @@ export function useLendingPositions(
     async function load() {
       try {
         const response = await fetch(
-          `${config.indexerUrl}/api/lending/${path}/${encodeURIComponent(walletAddress!)}`,
+          indexerApiUrl(`/lending/${path}/${encodeURIComponent(walletAddress!)}`),
           {
             cache: "no-store",
             signal: controller.signal,

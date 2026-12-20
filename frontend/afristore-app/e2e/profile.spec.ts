@@ -11,9 +11,10 @@ import {
 } from "./helpers/marketplace-mocks";
 import { safeGoto, guardRoute } from "./helpers/error-handling";
 
-const INDEXER_URL = (
+/** Indexer API base: the indexer mounts its routes under /api (#1492). */
+const INDEXER_URL = `${(
   process.env.NEXT_PUBLIC_INDEXER_URL ?? "http://localhost:4000"
-).replace(/\/$/, "");
+).replace(/\/$/, "")}/api`;
 
 const DEFAULT_TOKEN =
   process.env.NEXT_PUBLIC_NATIVE_TOKEN_CONTRACT_ID ??

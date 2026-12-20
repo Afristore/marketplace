@@ -4,6 +4,7 @@
 
 import axios, { AxiosError, isAxiosError } from "axios";
 import { config } from "./config";
+import { indexerApiUrl } from "./indexer-url";
 import { cidToGatewayUrl } from "./ipfs";
 import type { Listing, Auction, Offer } from "./contract";
 import { signWalletChallenge } from "./freighter";
@@ -104,7 +105,7 @@ async function httpGet<T>(url: string): Promise<T> {
 }
 
 async function fetchWithRetry<T>(path: string): Promise<T> {
-  const url = `${config.indexerUrl}${path}`;
+  const url = indexerApiUrl(path);
   let lastErr: unknown;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
@@ -519,7 +520,7 @@ export async function putWalletPreferences(
   prefs: Pick<WalletPreferences, "theme" | "currency" | "language" | "priceAlerts" | "offerUpdates" | "auctionEndings">,
 ): Promise<WalletPreferences> {
   if (!isNonEmptyString(publicKey)) return {};
-  const url = `${config.indexerUrl}/wallets/${encodeURIComponent(publicKey)}/preferences`;
+  const url = indexerApiUrl(`/wallets/${encodeURIComponent(publicKey)}/preferences`);
   try {
     const auth = await signWalletChallenge(publicKey);
     // Only forward fields the indexer schema accepts (strict validation).
@@ -614,7 +615,7 @@ export function createWalletSSEConnection(
     return { close: () => {} };
   }
 
-  const url = `${config.indexerUrl}/wallets/${encodeURIComponent(walletAddress)}/events`;
+  const url = indexerApiUrl(`/wallets/${encodeURIComponent(walletAddress)}/events`);
 
   let eventSource: EventSource | null = null;
   let reconnectAttempts = 0;
