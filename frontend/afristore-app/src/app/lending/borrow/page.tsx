@@ -11,7 +11,26 @@ import {
   type IndexedLendingListing,
 } from "@/hooks/useActiveListings";
 import { useLendingStats } from "@/hooks/useLendingStats";
+import { useBorrowTransaction } from "@/hooks/useBorrowTransaction";
+import { useSupportedTokens } from "@/hooks/useSupportedTokens";
+import { useWallet } from "@/hooks/useWallet";
 import { GuardButton } from "@/components/WalletGuard";
+
+function parseTokenAmount(value: string, decimals: number): bigint | null {
+  const trimmed = value.trim();
+  if (!/^(?:\d+\.?\d*|\.\d+)$/.test(trimmed)) return null;
+
+  const [whole = "0", fraction = ""] = trimmed.split(".");
+  if (fraction.length > decimals) return null;
+
+  const scale = 10n ** BigInt(decimals);
+  const fractionalUnits = fraction.padEnd(decimals, "0");
+
+  return (
+    BigInt(whole || "0") * scale +
+    BigInt(fractionalUnits || "0")
+  );
+}
 
 // ── Stats banner ───────────────────────────────────────────────
 
@@ -115,7 +134,13 @@ function BorrowListingsGrid() {
   const [page, setPage] = useState(0);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<IndexedLendingListing | null>(null);
+  const [collateralCurrency, setCollateralCurrency] = useState("");
+  const [collateralAmount, setCollateralAmount] = useState("");
   const dialogRef = useRef<HTMLDialogElement>(null);
+
+  const { publicKey } = useWallet();
+  const { tokens } = useSupportedTokens();
+  const { borrow, isBorrowing } = useBorrowTransaction(publicKey);
 
   useEffect(() => {
     if (selected) dialogRef.current?.showModal();
@@ -134,6 +159,43 @@ function BorrowListingsGrid() {
   const visibleListings = listings.filter((listing) =>
     listingName(listing).toLowerCase().includes(search.trim().toLowerCase()),
   );
+
+  const selectedToken = tokens.find(
+    (token) => token.address === collateralCurrency,
+  );
+  const collateralAmountInBaseUnits = selectedToken
+    ? parseTokenAmount(collateralAmount, selectedToken.decimals)
+    : null;
+  const minimumCollateralValueUsd = selected
+    ? (Number(selected.declaredPriceUsd) / 1e7) *
+      (1 + selected.minCollateralBufferBps / 10_000)
+    : null;
+
+  const openLoanDetails = (listing: IndexedLendingListing) => {
+    setSelected(listing);
+    setCollateralAmount("");
+    setCollateralCurrency((current) =>
+      tokens.some((token) => token.address === current)
+        ? current
+        : (tokens[0]?.address ?? ""),
+    );
+  };
+
+  const executeBorrow = async () => {
+    if (!selected || !selectedToken || collateralAmountInBaseUnits === null) {
+      return;
+    }
+
+    const positionId = await borrow({
+      listingId: BigInt(selected.listingId),
+      collateralCurrency: selectedToken.address,
+      collateralAmount: collateralAmountInBaseUnits,
+    });
+
+    if (positionId !== null) {
+      dialogRef.current?.close();
+    }
+  };
 
   if (isLoading) {
     return (
@@ -210,7 +272,7 @@ function BorrowListingsGrid() {
               </p>
               <GuardButton
                 type="button"
-                onAction={() => setSelected(listing)}
+                onAction={() => openLoanDetails(listing)}
                 aria-label={`View loan details for ${listingName(listing)}`}
                 className="mt-3 rounded-xl bg-brand-500 px-4 py-2 text-white hover:bg-brand-600"
               >
@@ -240,6 +302,7 @@ function BorrowListingsGrid() {
           </button>
         </div>
       )}
+
       <dialog
         ref={dialogRef}
         aria-labelledby="loan-details-title"
@@ -273,17 +336,80 @@ function BorrowListingsGrid() {
                 </dd>
               </div>
               <div>
-                <dt>Minimum collateral</dt>
+                <dt>Minimum collateral buffer</dt>
                 <dd>{selected.minCollateralBufferBps / 100}%</dd>
               </div>
+              {minimumCollateralValueUsd !== null && (
+                <div>
+                  <dt>Minimum collateral value (based on declared value)</dt>
+                  <dd>${minimumCollateralValueUsd.toFixed(2)}</dd>
+                </div>
+              )}
             </dl>
-            <button
-              type="button"
-              onClick={() => dialogRef.current?.close()}
-              className="rounded-xl bg-brand-500 px-4 py-2 text-white hover:bg-brand-600"
-            >
-              Close details
-            </button>
+
+            <div className="mb-5 space-y-2">
+              <label
+                htmlFor="collateral-currency"
+                className="block font-medium"
+              >
+                Collateral currency
+              </label>
+              <select
+                id="collateral-currency"
+                value={collateralCurrency}
+                onChange={(event) => {
+                  setCollateralCurrency(event.target.value);
+                  setCollateralAmount("");
+                }}
+                className="w-full rounded-xl border border-white/20 bg-midnight-900 px-4 py-3 text-white"
+                required
+              >
+                {tokens.map((token) => (
+                  <option key={token.address} value={token.address}>
+                    {token.symbol}
+                  </option>
+                ))}
+              </select>
+
+              <label htmlFor="collateral-amount" className="block font-medium">
+                Collateral amount{selectedToken ? ` (${selectedToken.symbol})` : ""}
+              </label>
+              <input
+                id="collateral-amount"
+                type="number"
+                min="0"
+                step="any"
+                inputMode="decimal"
+                value={collateralAmount}
+                onChange={(event) => setCollateralAmount(event.target.value)}
+                placeholder="Enter collateral amount"
+                className="w-full rounded-xl border border-white/20 bg-midnight-900 px-4 py-3 text-white placeholder:text-white/70"
+                required
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-3">
+              <button
+                type="button"
+                onClick={() => void executeBorrow()}
+                disabled={
+                  isBorrowing ||
+                  !selectedToken ||
+                  collateralAmountInBaseUnits === null ||
+                  collateralAmountInBaseUnits <= 0n
+                }
+                className="rounded-xl bg-brand-500 px-4 py-2 text-white hover:bg-brand-600 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isBorrowing ? "Borrowing…" : "Borrow"}
+              </button>
+              <button
+                type="button"
+                onClick={() => dialogRef.current?.close()}
+                className="rounded-xl border border-white/20 px-4 py-2 text-white hover:bg-white/10"
+              >
+                Close details
+              </button>
+            </div>
           </>
         )}
       </dialog>
