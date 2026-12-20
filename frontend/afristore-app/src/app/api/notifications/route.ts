@@ -16,7 +16,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const res = await fetch(`${INDEXER_URL}/wallets/${address}/activity?limit=20`);
+    const res = await fetch(`${INDEXER_URL}/api/wallets/${encodeURIComponent(address)}/activity?limit=20`);
     if (!res.ok) {
       return NextResponse.json(
         { notifications: [], unread_count: 0 },
