@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { clsx } from "clsx";
 import { usePendingBalance, useDistributeRoyalties } from "@/hooks/useSplitter";
+import { formatTokenAmount } from "@/config/tokens";
 import { useToast } from "./ToastProvider";
 
 interface RoyaltiesDistributorProps {
@@ -58,13 +59,13 @@ export function RoyaltiesDistributor({
       return;
     }
 
-    if (balance === null || balance <= 0) {
+    if (balance === null || balance.amount <= 0n) {
       pushToast("No pending royalties to distribute", "error");
       return;
     }
 
     try {
-      const success = await distribute(contractAddress);
+      const success = await distribute(contractAddress, balance.token.address);
       if (success) {
         pushToast("Royalties distributed successfully!", "success");
         setContractAddress("");
@@ -81,8 +82,11 @@ export function RoyaltiesDistributor({
     }
   };
 
-  const formattedBalance = balance !== null ? (balance / 10_000_000).toFixed(7) : "0";
-  const hasBalance = balance !== null && balance > 0;
+  // Token balances are i128 (`bigint`): format them in the splitter's own
+  // token, using that token's decimals.
+  const formattedBalance =
+    balance !== null ? formatTokenAmount(balance.amount, balance.token.decimals) : "0";
+  const hasBalance = balance !== null && balance.amount > 0n;
 
   return (
     <div className="rounded-[2rem] bg-midnight-900 border border-white/5 shadow-xl p-8 sm:p-12">
@@ -183,7 +187,7 @@ export function RoyaltiesDistributor({
                         hasBalance ? "text-terracotta-400" : "text-amber-400",
                       )}
                     >
-                      {formattedBalance} XLM
+                      {formattedBalance} {balance.token.symbol}
                     </p>
                     {!hasBalance && (
                       <p className="text-xs text-white/50 mt-2">
