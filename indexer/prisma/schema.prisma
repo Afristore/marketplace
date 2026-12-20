@@ -38,6 +38,8 @@ model Listing {
   createdAtLedger Int
   updatedAtLedger Int
   @@index([artist])
+  @@index([owner])
+  @@index([collection, status])
   @@index([status])
   @@index([category])
   @@index([title])
@@ -60,6 +62,8 @@ model Auction {
   recipients      Json?
   createdAtLedger Int
   updatedAtLedger Int
+  @@index([status])
+  @@index([creator])
   @@index([updatedAtLedger])
 }
 
@@ -73,6 +77,8 @@ model Offer {
   createdAtLedger Int
   updatedAtLedger Int
   @@index([listingId])
+  @@index([offerer])
+  @@index([status])
 }
 
 
@@ -88,6 +94,7 @@ model MarketplaceEvent {
   @@index([eventType])
   @@index([listingId])
   @@index([ledgerSequence])
+  @@index([ledgerTimestamp])
   @@index([listingId, ledgerSequence])
   @@unique([listingId, eventType, ledgerSequence])
 }
