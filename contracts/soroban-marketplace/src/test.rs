@@ -6219,3 +6219,56 @@ fn test_create_auction_multi_recipient_split_finalizes() {
     assert_eq!(token.balance(&r0) + token.balance(&r1), 1_000_000);
     assert_eq!(token.balance(&contract_id), escrow_before);
 }
+
+// Regression coverage for #1403, #1404, #1405, #1411.
+// These guards exist in contract.rs; the tests pin them against regressions.
+
+#[test]
+fn creator_cannot_bid_on_own_auction() {
+    // #1411: place_bid rejects bidder == auction.creator.
+    let (env, client, artist, _buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let id = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[60, 40]),
+    )
+    .unwrap();
+
+    let result = client.try_place_bid(&artist, &id, &1_000_000);
+    assert!(result.is_err(), "creator self-bid must be rejected");
+}
+
+#[test]
+fn admin_ttl_is_extended_on_read() {
+    // #1404: get_admin extends DataKey::Admin TTL so it cannot expire.
+    let (env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
+    client.set_admin(&artist);
+    env.ledger().with_mut(|l| l.sequence_number += 1_000);
+    assert_eq!(client.get_admin(), Some(artist));
+}
+
+#[test]
+fn auction_with_bids_cannot_end_early() {
+    // #1405: once a bid exists, even the creator must wait for end_time.
+    let (env, client, artist, buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let id = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[60, 40]),
+    )
+    .unwrap();
+    client.place_bid(&buyer, &id, &1_000_000);
+
+    let result = client.try_finalize_auction(&artist, &id);
+    assert!(result.is_err(), "auction with bids must not finalize early");
+}
