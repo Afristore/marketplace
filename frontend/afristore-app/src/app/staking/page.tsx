@@ -14,7 +14,7 @@ import {
   getStakingPoolConfig,
   type StakingPoolConfig,
 } from "@/lib/staking";
-import { config } from "@/lib/config";
+import { indexerApiUrl } from "@/lib/indexer-url";
 import {
   AlertCircle,
   CheckCircle,
@@ -195,7 +195,7 @@ function StakingPageContent() {
     setIsLoadingStaked(true);
     try {
       const res = await fetch(
-        `${config.indexerUrl}/wallets/${encodeURIComponent(publicKey)}/staked`,
+        indexerApiUrl(`/wallets/${encodeURIComponent(publicKey)}/staked`),
       );
       if (res.ok) {
         const data = await res.json();
