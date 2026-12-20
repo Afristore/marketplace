@@ -695,7 +695,11 @@ export async function updatePositionHealthFactors(
     }
 
     const now = options?.nowSecs ?? Math.floor(Date.now() / 1000);
-    const updates: Array<{ positionId: bigint; healthFactor: string; belowThreshold: boolean }> = [];
+   const updates: Array<{
+      positionId: bigint;
+      healthFactor: string | null;
+      belowThreshold: boolean;
+    }> = [];
     const liquidationQueue: LiquidationCandidate[] = [];
 
     const server = options?.server || rpcServer;
@@ -742,6 +746,12 @@ export async function updatePositionHealthFactors(
           belowThreshold,
         });
       } else {
+        updates.push({
+          positionId: position.positionId,
+          healthFactor: null,
+          belowThreshold: false,
+        });
+      
         log.warn('Could not fetch collateral price', {
           positionId: position.positionId.toString(),
           collateralCurrency: position.collateralCurrency,
@@ -851,7 +861,19 @@ export async function runCrank() {
         ],
         crankKeypair,
       );
-
+      
+      const expiredAuctions = await prisma.auction.updateMany({
+        where: {
+          status: 'Active',
+          endTime: { lte: BigInt(Math.floor(Date.now() / 1000)) },
+        },
+        data: { status: 'Finalized' },
+      });
+      
+      if (expiredAuctions.count > 0) {
+        log.info('Finalized expired auctions', { count: expiredAuctions.count });
+      }
+      
       await updatePositionHealthFactors(crankKeypair);
     } catch (err) {
       log.error('Error during crank iteration', { err });
