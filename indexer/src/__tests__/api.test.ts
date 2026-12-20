@@ -1640,17 +1640,17 @@ describe('GET /lending/listings — transactional consistency', () => {
     expect(res.body.error).toBe('Failed to fetch lending listings');
   });
 
-  it('filters by collection and currency query params', async () => {
+  it('filters by collection and ignores unsupported currency query param', async () => {
     mockPrisma.lendingListing.findMany.mockResolvedValue([]);
     mockPrisma.lendingListing.count.mockResolvedValue(0);
 
     await request(app).get('/lending/listings?collection=CNFT123&currency=USDC');
 
     expect(mockPrisma.lendingListing.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: 'Open', nftContract: 'CNFT123', currency: 'USDC' },
+      where: { status: 'Open', nftContract: 'CNFT123' },
     }));
     expect(mockPrisma.lendingListing.count).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: 'Open', nftContract: 'CNFT123', currency: 'USDC' },
+      where: { status: 'Open', nftContract: 'CNFT123' },
     }));
   });
 });
