@@ -628,29 +628,40 @@ router.get('/wallets/:address/activity', strictRateLimiter, async (req: Request,
 router.get('/wallets/:address/royalty-stats', strictRateLimiter, async (req: Request, res: Response) => {
     const { address } = req.params;
     try {
-        const royaltyRows = await prisma.$queryRaw<Array<{ totalEarned: string; payoutCount: bigint; listingIds: bigint[] }>>`
-                SELECT COALESCE(SUM(l.price * (r->>'percentage')::numeric / 10000), 0)::text AS "totalEarned",
-                       COUNT(*)::bigint AS "payoutCount",
-                       COALESCE(array_agg(DISTINCT l."listingId"), ARRAY[]::bigint[]) AS "listingIds"
-                FROM "Listing" l
-                CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.recipients, '[]'::jsonb)) r
-                WHERE l.status = 'Sold' AND l.artist <> ${address}
-                  AND r->>'address' = ${address}
-            `;
-        const payoutEvent = royaltyRows[0]?.listingIds.length
-            ? await prisma.marketplaceEvent.findFirst({
-                where: { eventType: 'ARTWORK_SOLD', listingId: { in: royaltyRows[0].listingIds } },
-                orderBy: { ledgerTimestamp: 'desc' },
-                select: { ledgerTimestamp: true },
-            })
-            : null;
-        const totalEarned = Number(royaltyRows[0]?.totalEarned ?? 0);
-        const payoutCount = Number(royaltyRows[0]?.payoutCount ?? 0);
+        const sold = await prisma.listing.findMany({
+            where: {
+                status: 'Sold',
+                NOT: { artist: address as string },
+            },
+            select: {
+                listingId: true,
+                price: true,
+                recipients: true,
+                updatedAtLedger: true,
+            },
+        });
+
+        let totalEarned = 0;
+        let payoutCount = 0;
+        let lastPayout = 0;
+
+        for (const row of sold) {
+            const recipients = (row.recipients as Array<{ address: string, percentage: number }>) || [];
+            const recipient = recipients.find(r => r.address === address);
+            if (recipient) {
+                payoutCount++;
+                const p = Number(row.price);
+                totalEarned += (p * recipient.percentage) / 10000;
+                if (row.updatedAtLedger > lastPayout) {
+                    lastPayout = row.updatedAtLedger;
+                }
+            }
+        }
 
         res.json({
             totalEarned: totalEarned.toFixed(7),
             payoutCount,
-            lastPayout: payoutEvent?.ledgerTimestamp.getTime() ?? 0,
+            lastPayout: lastPayout > 0 ? lastPayout * 1000 : 0,
         });
     } catch (err) {
         console.error('Error details:', err);
@@ -714,13 +725,6 @@ router.get('/stats', async (req: Request, res: Response) => {
         if (hasTimeFilter) salesFilter.ledgerTimestamp = eventTimeFilter;
 
         // Run all aggregate reads atomically so stats cannot mix pre/post-write snapshots.
-        const eventListingFilter: any = hasTimeFilter ? {
-            listingId: { in: await prisma.marketplaceEvent.findMany({
-                where: { eventType: 'LISTING_CREATED', ledgerTimestamp: eventTimeFilter },
-                select: { listingId: true },
-                distinct: ['listingId'],
-            }).then(rows => rows.map(row => row.listingId).filter((id): id is bigint => id !== null)) },
-        } : {};
         const [
             totalListings,
             activeListings,
@@ -729,21 +733,23 @@ router.get('/stats', async (req: Request, res: Response) => {
             totalEvents,
             totalSales,
         ] = await prisma.$transaction([
-            prisma.listing.count({ where: eventListingFilter }),
-            prisma.listing.count({ where: { ...eventListingFilter, status: 'Active' } }),
+            prisma.listing.count(),
+            prisma.listing.count({ where: { status: 'Active' } }),
             prisma.listing.aggregate({
                 _sum: { price: true },
-                where: { status: 'Sold', ...(hasTimeFilter ? { listingId: { in: (await prisma.marketplaceEvent.findMany({ where: salesFilter, select: { listingId: true }, distinct: ['listingId'] })).map(row => row.listingId).filter((id): id is bigint => id !== null) } } : {}) },
+                where: { status: 'Sold' },
             }),
-            hasTimeFilter
-                ? prisma.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(DISTINCT actor)::bigint AS count FROM "MarketplaceEvent" WHERE "ledgerTimestamp" >= ${dateFrom ?? new Date(0)} AND "ledgerTimestamp" <= ${dateTo ?? new Date('9999-12-31')}`
-                : prisma.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(DISTINCT actor)::bigint AS count FROM "MarketplaceEvent"`,
+            prisma.marketplaceEvent.findMany({
+                where: userFilter,
+                select: { actor: true },
+                distinct: ['actor'],
+            }),
             prisma.marketplaceEvent.count({ where: userFilter }),
             prisma.marketplaceEvent.count({ where: salesFilter }),
         ]);
 
         const totalVolume = volumeResult._sum.price?.toString() ?? '0';
-        const activeUsers = Number(distinctActors[0]?.count ?? 0);
+        const activeUsers = distinctActors.length;
 
         res.json({
             totalListings,
@@ -846,20 +852,18 @@ router.get('/wallets/:address/portfolio', strictRateLimiter, async (req: Request
                 let totalValue = 0;
                 const collectionFloorPrices: Record<string, string> = {};
                 const collections = [...collectionSet];
-                const floorRows = collections.length ? await tx.listing.groupBy({
-                    by: ['collection'],
-                    where: { collection: { in: collections }, status: 'Active' },
-                    _min: { price: true },
-                }) : [];
-                const ownedCounts = new Map<string, number>();
-                for (const item of [...ownedListings, ...stakedNFTs]) {
-                    ownedCounts.set(item.collection, (ownedCounts.get(item.collection) ?? 0) + 1);
-                }
-                for (const row of floorRows) {
-                    if (row._min.price == null) continue;
-                    const fp = Number(row._min.price);
-                    collectionFloorPrices[row.collection] = fp.toFixed(7);
-                    totalValue += fp * (ownedCounts.get(row.collection) ?? 0);
+
+                for (const collection of collections) {
+                    const floorListing = await tx.listing.findFirst({
+                        where: { collection, status: 'Active' },
+                        orderBy: { price: 'asc' },
+                        select: { price: true },
+                    });
+                    if (floorListing) {
+                        const fp = Number(floorListing.price);
+                        collectionFloorPrices[collection] = fp.toFixed(7);
+                        totalValue += fp;
+                    }
                 }
 
                 return { ownedListings, stakedNFTs, collectionFloorPrices, totalValue };
