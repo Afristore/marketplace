@@ -31,11 +31,28 @@ export interface OffererOffer extends Offer {
   listing?: Listing;
 }
 
-export function useOffererOffers(publicKey: string | null) {
+export interface UseOffersOptions {
+  status?: string;
+  limit?: number;
+  offset?: number;
+}
+
+const DEFAULT_OFFERS_PAGE_SIZE = 100;
+const MAX_OFFERS_OFFSET = 10_000;
+
+export function useOffererOffers(
+  publicKey: string | null,
+  options?: UseOffersOptions,
+) {
   const [offers, setOffers] = useState<OffererOffer[]>([]);
+  const [total, setTotal] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useTransientErrorToast(error);
+
+  const statusFilter = options?.status;
+  const pageLimit = options?.limit;
+  const pageOffset = options?.offset;
 
   const refresh = useCallback(async () => {
     if (!publicKey) return;
@@ -43,15 +60,48 @@ export function useOffererOffers(publicKey: string | null) {
     setError(null);
     try {
       try {
-        const { offers: indexed } = await fetchOffers({
-          offerer: publicKey,
-          limit: 100,
-        });
-        const enriched: OffererOffer[] = indexed.map((o) => ({
-          ...o,
-          listing: o.listing ?? undefined,
-        }));
-        setOffers(enriched.sort((a, b) => b.created_at - a.created_at));
+        if (pageLimit != null || pageOffset != null) {
+          const { offers: indexed, total: indexedTotal } = await fetchOffers({
+            offerer: publicKey,
+            ...(statusFilter ? { status: statusFilter } : {}),
+            limit: pageLimit ?? DEFAULT_OFFERS_PAGE_SIZE,
+            ...(pageOffset != null ? { offset: pageOffset } : {}),
+          });
+          const enriched: OffererOffer[] = indexed.map((o) => ({
+            ...o,
+            listing: o.listing ?? undefined,
+          }));
+          setOffers(enriched.sort((a, b) => b.created_at - a.created_at));
+          setTotal(indexedTotal ?? enriched.length);
+          return;
+        }
+
+        const allIndexed: OffererOffer[] = [];
+        let reportedTotal: number | undefined;
+        for (
+          let offset = 0;
+          offset < MAX_OFFERS_OFFSET;
+          offset += DEFAULT_OFFERS_PAGE_SIZE
+        ) {
+          const { offers: page, total: pageTotal } = await fetchOffers({
+            offerer: publicKey,
+            ...(statusFilter ? { status: statusFilter } : {}),
+            limit: DEFAULT_OFFERS_PAGE_SIZE,
+            ...(offset > 0 ? { offset } : {}),
+          });
+          if (reportedTotal === undefined && pageTotal !== undefined) {
+            reportedTotal = pageTotal;
+          }
+          for (const o of page) {
+            allIndexed.push({
+              ...o,
+              listing: o.listing ?? undefined,
+            });
+          }
+          if (page.length < DEFAULT_OFFERS_PAGE_SIZE) break;
+        }
+        setOffers(allIndexed.sort((a, b) => b.created_at - a.created_at));
+        setTotal(reportedTotal ?? allIndexed.length);
         return;
       } catch {
         // Indexer unavailable — fall back to on-chain contract queries
@@ -72,19 +122,23 @@ export function useOffererOffers(publicKey: string | null) {
         }),
       );
 
-      setOffers(enriched.sort((a, b) => b.created_at - a.created_at));
+      const filtered = statusFilter
+        ? enriched.filter((o) => o.status === statusFilter)
+        : enriched;
+      setOffers(filtered.sort((a, b) => b.created_at - a.created_at));
+      setTotal(filtered.length);
     } catch (err: unknown) {
       setError(getReadableErrorMessage(err, "Failed to load your offers"));
     } finally {
       setIsLoading(false);
     }
-  }, [publicKey]);
+  }, [publicKey, statusFilter, pageLimit, pageOffset]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  return { offers, isLoading, error, refresh };
+  return { offers, total, isLoading, error, refresh };
 }
 
 // ── useListingOffers ─────────────────────────────────────────
@@ -103,6 +157,27 @@ export function useListingOffers(listingId: number | null) {
     setIsLoading(true);
     setError(null);
     try {
+      try {
+        const allIndexed: Offer[] = [];
+        for (
+          let offset = 0;
+          offset < MAX_OFFERS_OFFSET;
+          offset += DEFAULT_OFFERS_PAGE_SIZE
+        ) {
+          const { offers: page } = await fetchOffers({
+            listing_id: listingId,
+            limit: DEFAULT_OFFERS_PAGE_SIZE,
+            ...(offset > 0 ? { offset } : {}),
+          });
+          allIndexed.push(...page);
+          if (page.length < DEFAULT_OFFERS_PAGE_SIZE) break;
+        }
+        setOffers(allIndexed.sort((a, b) => b.created_at - a.created_at));
+        return;
+      } catch {
+        // Indexer unavailable — fall back to on-chain contract queries
+      }
+
       const ids = await getListingOffers(listingId);
       const resolved = await Promise.all(ids.map((id) => getOffer(id)));
       setOffers(resolved.sort((a, b) => b.created_at - a.created_at));
@@ -124,15 +199,24 @@ export function useListingOffers(listingId: number | null) {
 
 /**
  * Fetches offers on all listings owned by the user.
- * Gets the artist's listings, then for each active listing, fetches its offers.
+ * Queries the indexer in a single paginated request (`owner` + listing summaries),
+ * falling back to on-chain contract queries if the indexer is unreachable.
  */
-export function useIncomingOffers(ownerPublicKey: string | null) {
+export function useIncomingOffers(
+  ownerPublicKey: string | null,
+  options?: UseOffersOptions,
+) {
   const [offersByListing, setOffersByListing] = useState<
     Array<{ listing: Listing; offers: Offer[] }>
   >([]);
+  const [total, setTotal] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useTransientErrorToast(error);
+
+  const statusFilter = options?.status;
+  const pageLimit = options?.limit;
+  const pageOffset = options?.offset;
 
   const refresh = useCallback(async () => {
     if (!ownerPublicKey) return;
@@ -140,12 +224,39 @@ export function useIncomingOffers(ownerPublicKey: string | null) {
     setError(null);
     try {
       try {
-        const { offers: indexed } = await fetchOffers({
-          owner: ownerPublicKey,
-          limit: 100,
-        });
+        const allIndexed: Array<Offer & { listing?: Listing | null }> = [];
+        let reportedTotal: number | undefined;
+        if (pageLimit != null || pageOffset != null) {
+          const { offers: page, total: pageTotal } = await fetchOffers({
+            owner: ownerPublicKey,
+            ...(statusFilter ? { status: statusFilter } : {}),
+            limit: pageLimit ?? DEFAULT_OFFERS_PAGE_SIZE,
+            ...(pageOffset != null ? { offset: pageOffset } : {}),
+          });
+          allIndexed.push(...page);
+          reportedTotal = pageTotal;
+        } else {
+          for (
+            let offset = 0;
+            offset < MAX_OFFERS_OFFSET;
+            offset += DEFAULT_OFFERS_PAGE_SIZE
+          ) {
+            const { offers: page, total: pageTotal } = await fetchOffers({
+              owner: ownerPublicKey,
+              ...(statusFilter ? { status: statusFilter } : {}),
+              limit: DEFAULT_OFFERS_PAGE_SIZE,
+              ...(offset > 0 ? { offset } : {}),
+            });
+            if (reportedTotal === undefined && pageTotal !== undefined) {
+              reportedTotal = pageTotal;
+            }
+            allIndexed.push(...page);
+            if (page.length < DEFAULT_OFFERS_PAGE_SIZE) break;
+          }
+        }
+
         const groups = new Map<number, { listing: Listing; offers: Offer[] }>();
-        for (const item of indexed) {
+        for (const item of allIndexed) {
           if (!item.listing || item.listing.status !== "Active") continue;
           const existing = groups.get(item.listing.listing_id);
           if (existing) {
@@ -173,6 +284,7 @@ export function useIncomingOffers(ownerPublicKey: string | null) {
           return b.listing.listing_id - a.listing.listing_id;
         });
         setOffersByListing(grouped);
+        setTotal(reportedTotal ?? allIndexed.length);
         return;
       } catch {
         // Indexer unavailable — fall back to on-chain contract queries
@@ -220,18 +332,19 @@ export function useIncomingOffers(ownerPublicKey: string | null) {
       });
 
       setOffersByListing(result);
+      setTotal(result.reduce((acc, g) => acc + g.offers.length, 0));
     } catch (err: unknown) {
       setError(getReadableErrorMessage(err, "Failed to load incoming offers"));
     } finally {
       setIsLoading(false);
     }
-  }, [ownerPublicKey]);
+  }, [ownerPublicKey, statusFilter, pageLimit, pageOffset]);
 
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  return { offersByListing, isLoading, error, refresh };
+  return { offersByListing, total, isLoading, error, refresh };
 }
 
 // ── useWithdrawOffer ─────────────────────────────────────────
