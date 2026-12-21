@@ -83,11 +83,11 @@ function StakingPageContent() {
         return;
       }
       setActiveCollection(trimmed);
-      setPoolAddress(pool);
       const [cfg, stakedTotal] = await Promise.all([
         getStakingPoolConfig(pool),
         import("@/lib/staking").then((m) => m.totalStaked(pool)),
       ]);
+      setPoolAddress(pool);
       setPoolConfig(cfg);
       setPoolStakedCount(stakedTotal);
     } catch (err: unknown) {
@@ -451,7 +451,7 @@ function StakingPageContent() {
           </div>
         )}
 
-        {!poolAddress && activeCollection && !isLoadingPool && (
+        {!poolAddress && activeCollection && !isLoadingPool && !error && (
           <div className="glass-card rounded-2xl p-6 border border-white/5 text-center">
             <p className="text-white/60 text-sm">
               No staking pool deployed for this collection.{" "}
