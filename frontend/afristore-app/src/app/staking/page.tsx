@@ -194,12 +194,21 @@ function StakingPageContent() {
     if (!publicKey || !activeCollection) return;
     setIsLoadingStaked(true);
     try {
-      const res = await fetch(
-        indexerApiUrl(`/wallets/${encodeURIComponent(publicKey)}/staked`),
-      );
-      if (res.ok) {
+      const rows: Array<{
+        tokenAddress: string;
+        tokenId: string;
+        stakedAt: string;
+        rewardsEarned?: string;
+      }> = [];
+      for (let offset = 0; offset < 10_000; offset += 100) {
+        const res = await fetch(
+          indexerApiUrl(
+            `/wallets/${encodeURIComponent(publicKey)}/staked?limit=100&offset=${offset}`,
+          ),
+        );
+        if (!res.ok) break;
         const data = await res.json();
-        const rows: Array<{
+        const pageRows: Array<{
           tokenAddress: string;
           tokenId: string;
           stakedAt: string;
@@ -209,33 +218,35 @@ function StakingPageContent() {
           : Array.isArray(data?.items)
             ? data.items
             : [];
-        const mapped = rows
-          .filter(
-            (item: { tokenAddress: string }) =>
-              item.tokenAddress === activeCollection,
-          )
-          .map((item: {
-            tokenAddress: string;
-            tokenId: string;
-            stakedAt: string;
-            rewardsEarned?: string;
-          }) => {
-            const tokenId = Number(item.tokenId);
-            const metadata = ownedNftMetadata.get(
-              `${item.tokenAddress}-${tokenId}`,
-            );
-            return {
-              id: `${item.tokenAddress}-${item.tokenId}`,
-              collectionAddress: item.tokenAddress,
-              tokenId,
-              name: metadata?.name || `NFT #${item.tokenId}`,
-              image: metadata?.image,
-              stakedAt: item.stakedAt,
-              rewardsEarned: item.rewardsEarned || "0",
-            };
-          });
-        setStakedNfts(mapped);
+        rows.push(...pageRows);
+        if (pageRows.length < 100) break;
       }
+      const mapped = rows
+        .filter(
+          (item: { tokenAddress: string }) =>
+            item.tokenAddress === activeCollection,
+        )
+        .map((item: {
+          tokenAddress: string;
+          tokenId: string;
+          stakedAt: string;
+          rewardsEarned?: string;
+        }) => {
+          const tokenId = Number(item.tokenId);
+          const metadata = ownedNftMetadata.get(
+            `${item.tokenAddress}-${tokenId}`,
+          );
+          return {
+            id: `${item.tokenAddress}-${item.tokenId}`,
+            collectionAddress: item.tokenAddress,
+            tokenId,
+            name: metadata?.name || `NFT #${item.tokenId}`,
+            image: metadata?.image,
+            stakedAt: item.stakedAt,
+            rewardsEarned: item.rewardsEarned || "0",
+          };
+        });
+      setStakedNfts(mapped);
     } catch {
       // Indexer may not have staking support yet — fall back to on-chain
       if (poolAddress) {

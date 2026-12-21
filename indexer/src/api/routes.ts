@@ -501,6 +501,7 @@ router.get('/offers', async (req: Request, res: Response) => {
             listing: listingsById.get(o.listingId.toString()) ?? null,
         }));
 
+        res.setHeader('X-Total-Count', String(total));
         res.json({ items: serialize(enriched), total });
     } catch (err) {
         console.error('Error details:', err);
@@ -536,17 +537,20 @@ router.get('/collections', cacheMiddleware(60), async (req: Request, res: Respon
         if (creator) where.creator = creator as string;
         const { take, skip } = parseListPage({ limit, offset });
         const cacheKey = `collections:${kind ?? ''}:${creator ?? ''}:${take}:${skip}`;
-        const results = await getCached(cacheKey, CACHE_TTL_SECONDS, () =>
-            prisma.collection.findMany({
-                where,
-                orderBy: { deployedAtLedger: 'desc' },
-                take,
-                skip,
-            })
-        );
-        const total = await prisma.collection.count({ where });
-        res.setHeader('X-Total-Count', String(total));
-        res.json({ items: serialize(results), total });
+        const payload = await getCached(cacheKey, CACHE_TTL_SECONDS, async () => {
+            const [results, total] = await prisma.$transaction([
+                prisma.collection.findMany({
+                    where,
+                    orderBy: { deployedAtLedger: 'desc' },
+                    take,
+                    skip,
+                }),
+                prisma.collection.count({ where }),
+            ]);
+            return { items: serialize(results), total };
+        });
+        res.setHeader('X-Total-Count', String(payload.total));
+        res.json(payload);
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch collections' });

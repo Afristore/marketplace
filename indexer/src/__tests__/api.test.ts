@@ -1868,5 +1868,68 @@ describe('GET /offers', () => {
     expect(res.status).toBe(400);
     expect(res.body.error).toBe('Invalid listing_id format');
   });
+
+  it('sets X-Total-Count header on /offers response', async () => {
+    mockPrisma.offer.findMany.mockResolvedValue([]);
+    mockPrisma.offer.count.mockResolvedValue(42);
+
+    const res = await request(app).get('/offers?offerer=GOFFERER');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['x-total-count']).toBe('42');
+    expect(res.body).toEqual({ items: [], total: 42 });
+  });
+});
+
+describe('GET /auctions — pagination', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('returns { items, total } with default limit=100, offset=0, and X-Total-Count', async () => {
+    mockPrisma.auction.findMany.mockResolvedValue([]);
+    mockPrisma.auction.count.mockResolvedValue(5);
+
+    const res = await request(app).get('/auctions');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['x-total-count']).toBe('5');
+    expect(res.body).toEqual({ items: [], total: 5 });
+    expect(mockPrisma.auction.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      take: 100,
+      skip: 0,
+    }));
+  });
+
+  it('clamps limit to 500 and applies offset', async () => {
+    mockPrisma.auction.findMany.mockResolvedValue([]);
+    mockPrisma.auction.count.mockResolvedValue(0);
+
+    const res = await request(app).get('/auctions?limit=9999&offset=200');
+
+    expect(res.status).toBe(200);
+    expect(mockPrisma.auction.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      take: 500,
+      skip: 200,
+    }));
+  });
+});
+
+describe('GET /wallets/:address/staked — pagination', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('returns { items, total } with default pagination and X-Total-Count', async () => {
+    mockPrisma.stakedNFT.findMany.mockResolvedValue([]);
+    mockPrisma.stakedNFT.count.mockResolvedValue(3);
+
+    const res = await request(app).get('/wallets/GWALLET/staked?limit=25&offset=50');
+
+    expect(res.status).toBe(200);
+    expect(res.headers['x-total-count']).toBe('3');
+    expect(res.body).toEqual({ items: [], total: 3 });
+    expect(mockPrisma.stakedNFT.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { owner: 'GWALLET', status: 'Active' },
+      take: 25,
+      skip: 50,
+    }));
+  });
 });
 

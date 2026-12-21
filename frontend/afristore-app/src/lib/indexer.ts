@@ -862,6 +862,41 @@ export async function fetchOffers(
   };
 }
 
+export interface StakedNftRow {
+  tokenAddress: string;
+  tokenId: string;
+  stakedAt: string;
+  rewardsEarned?: string;
+}
+
+/**
+ * Fetch all active staked NFTs for a wallet, paging through `/wallets/:address/staked`.
+ */
+export async function fetchWalletStakedNfts(
+  address: string,
+): Promise<StakedNftRow[]> {
+  if (!isNonEmptyString(address)) return [];
+  const rows: StakedNftRow[] = [];
+  for (let offset = 0; ; offset += INDEXER_PAGE_SIZE) {
+    const params = new URLSearchParams({
+      limit: String(INDEXER_PAGE_SIZE),
+      offset: String(offset),
+    });
+    const raw = await fetchWithRetry<unknown>(
+      `/wallets/${encodeURIComponent(address)}/staked?${params.toString()}`,
+    );
+    const pageItems = unwrapItems(raw) as StakedNftRow[];
+    rows.push(...pageItems);
+    if (
+      pageItems.length < INDEXER_PAGE_SIZE ||
+      offset + INDEXER_PAGE_SIZE >= INDEXER_MAX_OFFSET
+    ) {
+      break;
+    }
+  }
+  return rows;
+}
+
 /**
  * Fetch a single listing (with optional metadata) from the indexer.
  */

@@ -135,6 +135,38 @@ describe("useOffererOffers", () => {
     expect(mockGetOffererOffers).not.toHaveBeenCalled();
   });
 
+  it("passes status, limit, and offset options and exposes total", async () => {
+    mockFetchOffers.mockResolvedValueOnce({
+      offers: [{ ...makeOffer(12), listing: makeListing(3) }],
+      total: 42,
+    });
+
+    function Comp() {
+      const { offers, total } = useOffererOffers("GOFFERER", {
+        status: "Pending",
+        limit: 10,
+        offset: 20,
+      });
+      return (
+        <div>
+          <span data-testid="count">{offers.length}</span>
+          <span data-testid="total">{total}</span>
+        </div>
+      );
+    }
+    render(<Comp />);
+    await waitFor(() =>
+      expect(screen.getByTestId("total").textContent).toBe("42"),
+    );
+    expect(screen.getByTestId("count").textContent).toBe("1");
+    expect(mockFetchOffers).toHaveBeenCalledWith({
+      offerer: "GOFFERER",
+      status: "Pending",
+      limit: 10,
+      offset: 20,
+    });
+  });
+
   it("sets error when fetch fails", async () => {
     mockGetOffererOffers.mockRejectedValueOnce(new Error("fail"));
 
@@ -152,7 +184,10 @@ describe("useOffererOffers", () => {
 // ── useListingOffers ──────────────────────────────────────────────────────────
 
 describe("useListingOffers", () => {
-  beforeEach(() => jest.clearAllMocks());
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockFetchOffers.mockRejectedValue(new Error("Indexer unavailable"));
+  });
 
   it("does nothing when listingId is null", () => {
     function Comp() {
@@ -167,6 +202,27 @@ describe("useListingOffers", () => {
     render(<Comp />);
     expect(screen.getByTestId("count").textContent).toBe("0");
     expect(screen.getByTestId("loading").textContent).toBe("false");
+  });
+
+  it("fetches offers for a listing via indexer when available", async () => {
+    mockFetchOffers.mockResolvedValueOnce({
+      offers: [makeOffer(5), makeOffer(6)],
+      total: 2,
+    });
+
+    function Comp() {
+      const { offers } = useListingOffers(1);
+      return <span data-testid="count">{offers.length}</span>;
+    }
+    render(<Comp />);
+    await waitFor(() =>
+      expect(screen.getByTestId("count").textContent).toBe("2"),
+    );
+    expect(mockFetchOffers).toHaveBeenCalledWith({
+      listing_id: 1,
+      limit: 100,
+    });
+    expect(mockGetListingOffers).not.toHaveBeenCalled();
   });
 
   it("fetches offers for a listing", async () => {
@@ -201,6 +257,44 @@ describe("useIncomingOffers", () => {
     }
     render(<Comp />);
     expect(screen.getByTestId("count").textContent).toBe("0");
+  });
+
+  it("fetches incoming offers via single indexer request and groups by active listing", async () => {
+    mockFetchOffers.mockResolvedValueOnce({
+      offers: [
+        { ...makeOffer(30), listing: makeListing(5) },
+        { ...makeOffer(31), status: "Accepted", listing: makeListing(5) },
+        {
+          ...makeOffer(32),
+          listing: { ...makeListing(6), status: "Sold" },
+        },
+      ],
+      total: 3,
+    });
+
+    function Comp() {
+      const { offersByListing, total } = useIncomingOffers("GOWNER");
+      return (
+        <div>
+          <span data-testid="groups">{offersByListing.length}</span>
+          <span data-testid="group-offers">
+            {offersByListing[0]?.offers.length ?? 0}
+          </span>
+          <span data-testid="total">{total}</span>
+        </div>
+      );
+    }
+    render(<Comp />);
+    await waitFor(() =>
+      expect(screen.getByTestId("groups").textContent).toBe("1"),
+    );
+    expect(screen.getByTestId("group-offers").textContent).toBe("2");
+    expect(screen.getByTestId("total").textContent).toBe("3");
+    expect(mockFetchOffers).toHaveBeenCalledWith({
+      owner: "GOWNER",
+      limit: 100,
+    });
+    expect(mockGetArtistListings).not.toHaveBeenCalled();
   });
 
   it("fetches offers for all active listings of the owner", async () => {
