@@ -95,6 +95,16 @@ fn create_token<'a>(env: &Env, admin: &Address) -> (TokenClient<'a>, TokenAdminC
 }
 
 #[contract]
+pub struct NonSevenDecimalToken;
+
+#[contractimpl]
+impl NonSevenDecimalToken {
+    pub fn decimals(_env: Env) -> u32 {
+        6
+    }
+}
+
+#[contract]
 pub struct TestNft;
 
 #[contracttype]
@@ -2203,6 +2213,24 @@ fn test_whitelist_currency_admin_success() {
             reflector_asset
         );
     });
+}
+
+/// Tokens whose decimals differ from the 7-decimal oracle/settlement scale
+/// must be rejected at whitelist time.
+#[test]
+#[should_panic]
+fn test_whitelist_currency_rejects_non_seven_decimals() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    seed_config(&env, &contract_id, &admin);
+
+    let token_id = env.register(NonSevenDecimalToken, ());
+    client.whitelist_currency(&token_id, &Symbol::new(&env, "USDC"));
 }
 
 /// Non-admin caller cannot whitelist a currency.

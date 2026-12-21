@@ -172,13 +172,19 @@ impl LendingContract {
         let config = get_config(&env);
         config.admin.require_auth();
 
+        // Oracle prices and settlement math assume 7-decimal fixed-point token
+        // units. Reject tokens with any other precision instead of mispricing them.
+        let decimals = token::Client::new(&env, &currency).decimals();
+        if decimals != oracle::DECIMALS {
+            panic!("Unsupported token decimals: collateral currency must use 7 decimals");
+        }
+
         if is_currency_whitelisted(&env, &currency)
             && get_currency_symbol(&env, &currency) == reflector_asset
         {
             return;
         }
 
-        let _ = token::Client::new(&env, &currency).decimals();
         set_currency_symbol(&env, &currency, &reflector_asset);
     }
 
