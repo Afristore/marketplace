@@ -30,6 +30,7 @@ import {
 import { WalletGuard } from "@/components/WalletGuard";
 import { useToast } from "@/components/ToastProvider";
 import { resolveOfferTokenDisplay } from "@/config/tokens";
+import { ConvertedPrice } from "@/components/ConvertedPrice";
 import { clsx } from "clsx";
 
 export default function IncomingOffersPage() {
@@ -634,14 +635,21 @@ export default function IncomingOffersPage() {
                                   );
                                 }
                                 return (
-                                  <div className="flex items-baseline gap-2">
-                                    <span className="font-display text-4xl font-bold text-white">
-                                      {tokenDisplay.formattedAmount}
-                                    </span>
-                                    <span className="text-[11px] font-bold text-brand-400 uppercase tracking-widest">
-                                      {tokenDisplay.symbol}
-                                    </span>
-                                  </div>
+                                  <>
+                                    <div className="flex items-baseline gap-2">
+                                      <span className="font-display text-4xl font-bold text-white">
+                                        {tokenDisplay.formattedAmount}
+                                      </span>
+                                      <span className="text-[11px] font-bold text-brand-400 uppercase tracking-widest">
+                                        {tokenDisplay.symbol}
+                                      </span>
+                                    </div>
+                                    <ConvertedPrice
+                                      amount={o.amount}
+                                      tokenAddress={o.token}
+                                      className="text-xs font-mono text-white/40"
+                                    />
+                                  </>
                                 );
                               })()}
                             </div>

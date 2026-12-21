@@ -5,12 +5,10 @@
 "use client";
 
 import { useState } from "react";
-import { formatDisplayPrice, type DisplayRates } from "@/lib/displayPrice";
-import { fetchXlmUsdRate } from "@/lib/xlmRate";
-import { useOptionalSettings } from "@/context/SettingsContext";
+import { resolvePriceToken, useDisplayPrice } from "@/hooks/useDisplayPrice";
 import Image from "next/image";
 import Link from "next/link";
-import { Listing, stroopsToXlm } from "@/lib/contract";
+import { Listing } from "@/lib/contract";
 import { ArtworkMetadata, fetchMetadata, cidToGatewayUrl } from "@/lib/ipfs";
 import { useEffect } from "react";
 import { useWalletContext } from "@/context/WalletContext";
@@ -31,26 +29,14 @@ const STATUS_BADGE: Record<string, string> = {
   Cancelled: "bg-red-100 text-red-600",
 };
 
-function formatPrice(stroops: bigint): string {
-  const [whole, fraction] = stroopsToXlm(stroops).split(".");
-  const formattedWhole = Intl.NumberFormat("en-US").format(BigInt(whole));
-  return fraction ? `${formattedWhole}.${fraction}` : formattedWhole;
-}
-
 export function ListingCard({ listing, onPurchased }: ListingCardProps) {
   const { publicKey, status } = useWalletContext();
-  const currency = useOptionalSettings()?.settings.currency ?? "XLM";
-  const [rates, setRates] = useState<DisplayRates | undefined>();
-  useEffect(() => {
-    if (currency === "XLM") return;
-    let cancelled = false;
-    fetchXlmUsdRate()
-      .then((xlmUsd) => !cancelled && setRates({ xlmUsd }))
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [currency]);
+  // Shown in the user's display currency; the listing's own token amount is
+  // kept as the tooltip, since that is what is paid.
+  const price = useDisplayPrice(
+    listing.price,
+    resolvePriceToken(listing.token, listing.currency),
+  );
   const { buy, isBuying, error: buyError } = useBuyArtwork(publicKey);
 
   const [metadata, setMetadata] = useState<ArtworkMetadata | null>(null);
@@ -160,8 +146,12 @@ export function ListingCard({ listing, onPurchased }: ListingCardProps) {
           <div className="mt-4 flex items-center justify-between">
             <div className="flex items-center gap-1.5 text-brand-600">
               <Tag size={14} />
-              <span className="text-lg font-bold">
-                {currency === "XLM" ? `${formatPrice(listing.price)} XLM` : formatDisplayPrice(listing.price, currency, rates)}
+              <span
+                className="text-lg font-bold"
+                data-testid="listing-price"
+                title={price.converted ? price.original : undefined}
+              >
+                {price.text}
               </span>
               {listing.amount > 1 && (
                 <span

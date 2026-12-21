@@ -2,9 +2,12 @@
 
 import { useState } from "react";
 import { X, CreditCard, Wallet, Loader2, CheckCircle, AlertCircle } from "lucide-react";
-import { Listing, stroopsToXlm } from "@/lib/contract";
+import { Listing } from "@/lib/contract";
 import { useSafeToast } from "@/hooks/useSafeToast";
 import { useXlmRate } from "@/lib/xlmRate";
+import { formatTokenAmount } from "@/config/tokens";
+import { getDisplayPrice, resolvePriceToken, usdPerToken } from "@/lib/displayPrice";
+import { useDisplayCurrency, useDisplayRates } from "@/hooks/useDisplayPrice";
 import posthog from "posthog-js";
 
 /** Turns whatever a failed purchase threw into a sentence a buyer can act on. */
@@ -61,14 +64,31 @@ export function CheckoutModal({
   const [error, setError] = useState<string | null>(null);
   const pushToast = useSafeToast();
   const xlmRate = useXlmRate();
+  // The price is paid in the listing's own token; the display currency only
+  // changes the "Estimated" line.
+  const token = resolvePriceToken(listing.token, listing.currency);
+  const displayCurrency = useDisplayCurrency();
+  const displayRates = useDisplayRates(isOpen && displayCurrency !== token.symbol);
 
   if (!isOpen) return null;
 
-  const priceXlm = Number(stroopsToXlm(listing.price));
   const maxQuantity = maxPurchasableQuantity(listing);
   const quantityLocked = maxQuantity <= 1;
-  const totalPriceXlm = priceXlm * quantity;
-  const estimatedFiat = estimateFiat(totalPriceXlm, xlmRate);
+  const totalAmount = listing.price * BigInt(quantity);
+  const unitPrice = formatTokenAmount(listing.price, token.decimals);
+  const totalPrice = formatTokenAmount(totalAmount, token.decimals);
+  const totalUnits = Number(totalPrice);
+  const converted = getDisplayPrice(totalAmount, token, displayCurrency, displayRates);
+  // Without a display-currency conversion, keep the USD estimate (XLM at the
+  // live rate, USDC at its peg); tokens with no USD rate show no estimate.
+  const usdPer = usdPerToken(token.symbol, { xlmUsd: xlmRate });
+  const estimatedFiat =
+    usdPer === null ? null : estimateFiat(totalUnits, usdPer);
+  const estimate = converted.converted
+    ? converted.text
+    : estimatedFiat === null
+      ? null
+      : `~$${estimatedFiat}`;
 
   const handleClose = () => {
     setPurchased(false);
@@ -101,7 +121,10 @@ export function CheckoutModal({
     try {
       posthog.capture("Purchase Successful", {
         listing_id: listing.listing_id,
-        price_xlm: totalPriceXlm,
+        // price_xlm keeps its meaning: only set for XLM-priced listings.
+        price_xlm: token.symbol === "XLM" ? totalUnits : undefined,
+        price: totalUnits,
+        price_token: token.symbol,
         quantity,
         method: "crypto",
       });
@@ -137,7 +160,7 @@ export function CheckoutModal({
               Purchase Successful!
             </h2>
             <p className="font-inter text-gray-500">
-              You now own this artwork for {totalPriceXlm} XLM.
+              You now own this artwork for {totalPrice} {token.symbol}.
             </p>
           </div>
           <button
@@ -177,7 +200,7 @@ export function CheckoutModal({
             <div>
               <p className="text-sm text-gray-500">Unit Price</p>
               <p className="font-display text-lg font-bold text-gray-700">
-                {priceXlm} XLM
+                {unitPrice} {token.symbol}
               </p>
               <p className="text-sm text-gray-500 mt-1">Quantity</p>
               <div className="flex items-center gap-3 mt-1">
@@ -215,12 +238,19 @@ export function CheckoutModal({
             <div className="text-right">
               <p className="text-sm text-gray-500">Total Price</p>
               <p className="font-display text-2xl font-bold text-gray-900">
-                {totalPriceXlm} XLM
+                {totalPrice} {token.symbol}
               </p>
-              <p className="text-sm text-gray-500 mt-1">Estimated</p>
-              <p className="font-display text-xl font-bold text-brand-500">
-                ~${estimatedFiat}
-              </p>
+              {estimate !== null && (
+                <>
+                  <p className="text-sm text-gray-500 mt-1">Estimated</p>
+                  <p
+                    className="font-display text-xl font-bold text-brand-500"
+                    data-testid="checkout-estimate"
+                  >
+                    {estimate}
+                  </p>
+                </>
+              )}
             </div>
           </div>
 
@@ -270,7 +300,7 @@ export function CheckoutModal({
                   <Loader2 className="animate-spin" size={18} /> Processing...
                 </>
               ) : (
-                `Pay ${totalPriceXlm} XLM`
+                `Pay ${totalPrice} ${token.symbol}`
               )}
             </button>
           </div>

@@ -495,6 +495,9 @@ export default function SettingsPage() {
                   </option>
                 ))}
               </select>
+              <p className="mt-2 text-xs text-gray-400" data-testid="currency-hint">
+                {t("displayCurrencyHint")}
+              </p>
             </div>
           </div>
         </div>
