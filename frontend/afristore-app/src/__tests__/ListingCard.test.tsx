@@ -125,6 +125,16 @@ jest.mock("@/components/CheckoutModal", () => ({
   },
 }));
 
+// Display currency (#1416): no SettingsProvider by default (XLM).
+let mockSettings: { settings: { currency: string } } | null = null;
+jest.mock("@/context/SettingsContext", () => ({
+  useOptionalSettings: () => mockSettings,
+}));
+const mockFetchDisplayRates = jest.fn();
+jest.mock("@/lib/displayRates", () => ({
+  fetchDisplayRates: () => mockFetchDisplayRates(),
+}));
+
 import { ListingCard } from "@/components/ListingCard";
 import type { Listing } from "@/lib/contract";
 
@@ -389,5 +399,33 @@ describe("next/image mock", () => {
     const img = container.querySelector("img");
     expect(img!.getAttribute("alt")).toBe("my image");
     expect(img!.getAttribute("src")).toBe("/test.png");
+  });
+});
+
+describe("ListingCard display currency (#1416)", () => {
+  beforeEach(() => {
+    mockFetchDisplayRates
+      .mockReset()
+      .mockResolvedValue({ xlmUsd: 0.12, eurPerUsd: 0.9, ngnPerUsd: 1500 });
+  });
+  afterEach(() => {
+    mockSettings = null;
+  });
+
+  it("shows the price in the chosen currency, with the token amount as its tooltip", async () => {
+    mockSettings = { settings: { currency: "EUR" } };
+    render(<ListingCard listing={makeListing({ price: 100_000_000n })} />);
+
+    await waitFor(() => expect(screen.getByTestId("listing-price")).toHaveTextContent("≈ €1.08"));
+    expect(screen.getByTestId("listing-price")).toHaveAttribute("title", "10 XLM");
+  });
+
+  it("labels a USDC listing in USDC rather than converting it as XLM", async () => {
+    mockSettings = { settings: { currency: "USDC" } };
+    render(<ListingCard listing={makeListing({ price: 125_000_000n, currency: "USDC" })} />);
+
+    expect(screen.getByTestId("listing-price")).toHaveTextContent("12.5 USDC");
+    expect(screen.getByTestId("listing-price")).not.toHaveAttribute("title");
+    expect(mockFetchDisplayRates).not.toHaveBeenCalled();
   });
 });

@@ -49,6 +49,7 @@
   "portuguese": "Português",
   "swahili": "Kiswahili",
   "displayCurrency": "Display Currency",
+  "displayCurrencyHint": "Prices are shown in this currency at live market rates where a rate is available. Payments are always made in the listing's own token.",
   "privacy": "Privacy",
   "publicProfile": "Public Profile",
   "publicProfileDesc": "Make your profile visible to other users",

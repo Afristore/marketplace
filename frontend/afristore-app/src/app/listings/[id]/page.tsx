@@ -8,7 +8,9 @@
 import { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
-import { stroopsToXlm } from "@/lib/contract";
+import { formatTokenAmount } from "@/config/tokens";
+import { formatTokenPrice, resolvePriceToken } from "@/lib/displayPrice";
+import { ConvertedPrice } from "@/components/ConvertedPrice";
 import { cidToGatewayUrl } from "@/lib/ipfs";
 import { resolveArtwork, ResolvedArtwork } from "@/lib/resolveArtwork";
 import ListingInteractiveArea from "./ListingInteractiveArea";
@@ -44,7 +46,13 @@ export async function generateMetadata({
     const price =
       listing?.price || auction?.highest_bid || auction?.reserve_price;
     const priceDisplay = price
-      ? `${stroopsToXlm(price)} XLM`
+      ? formatTokenPrice(
+          price,
+          resolvePriceToken(
+            listing?.token ?? auction?.token,
+            listing?.currency,
+          ),
+        )
       : "Price on request";
     const imageUrl = metadata?.image ? cidToGatewayUrl(metadata.image) : null;
 
@@ -130,11 +138,16 @@ export default async function ListingPage({ params }: PageProps) {
   }
 
   // ── Render ───────────────────────────────────────────────────
-  const priceDisplay = listing
-    ? stroopsToXlm(listing.price)
+  // Prices are in the listing's or auction's own token; the display-currency
+  // conversion is shown underneath by <ConvertedPrice>.
+  const priceAmount = listing
+    ? listing.price
     : auction
-    ? stroopsToXlm(auction.highest_bid || auction.reserve_price)
-    : "0";
+    ? auction.highest_bid || auction.reserve_price
+    : 0n;
+  const priceTokenAddress = listing?.token ?? auction?.token;
+  const priceToken = resolvePriceToken(priceTokenAddress, listing?.currency);
+  const priceDisplay = formatTokenAmount(priceAmount, priceToken.decimals);
 
   return (
     <div className="min-h-screen bg-midnight-950 text-white pb-20 pt-24 px-4 sm:px-6 lg:px-8">
@@ -238,11 +251,16 @@ export default async function ListingPage({ params }: PageProps) {
                         <span className="text-5xl font-display font-bold text-white">
                           {priceDisplay}
                         </span>
-                        <span className="text-brand-400 font-bold">XLM</span>
+                        <span className="text-brand-400 font-bold">
+                          {priceToken.symbol}
+                        </span>
                       </div>
-                      <p className="text-xs text-white/30 mt-1 font-mono">
-                        ≈ {(Number(priceDisplay) * 0.12).toFixed(2)} USD
-                      </p>
+                      <ConvertedPrice
+                        amount={priceAmount}
+                        tokenAddress={priceTokenAddress}
+                        symbol={priceToken.symbol}
+                        className="text-xs text-white/30 mt-1 font-mono"
+                      />
                     </div>
                   </div>
                 </div>
