@@ -53,9 +53,10 @@ export class MarketplaceTestStore {
   }
 }
 
-const INDEXER_URL = (
+/** Indexer API base: the indexer mounts its routes under /api (#1492). */
+const INDEXER_URL = `${(
   process.env.NEXT_PUBLIC_INDEXER_URL ?? "http://localhost:4000"
-).replace(/\/$/, "");
+).replace(/\/$/, "")}/api`;
 
 /**
  * Mocks IPFS uploads, metadata gateway reads, and indexer listing API.

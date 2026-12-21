@@ -122,7 +122,7 @@ cp .env.example .env.local
 | `NEXT_PUBLIC_STELLAR_NETWORK_PASSPHRASE` | Stellar network passphrase                                                  |
 | `PINATA_JWT`                             | Pinata API JWT (server-side only; never expose publicly)                    |
 | `NEXT_PUBLIC_PINATA_GATEWAY`             | Pinata IPFS gateway URL                                                     |
-| `NEXT_PUBLIC_INDEXER_URL`                | Base URL of the Afristore indexer API (e.g. `http://localhost:4000` in dev) |
+| `NEXT_PUBLIC_INDEXER_URL`                | Origin of the Afristore indexer, without `/api` (e.g. `http://localhost:4000` in dev). The app adds the `/api` prefix the indexer mounts its routes under (`src/lib/indexer-url.ts`) |
 
 ## Install & Run
 

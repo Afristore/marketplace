@@ -1053,3 +1053,89 @@ fn test_rescue_token_requires_all_beneficiaries_auth() {
     // Without auths from all beneficiaries, rescue_token must panic
     client.rescue_token(&other_token, &recipient);
 }
+
+#[test]
+fn test_initialize_rejects_zero_share_and_overflow_and_duplicates() {
+    let env = Env::default();
+    let contract_id = env.register(RoyaltySplitter, ());
+    let client = RoyaltySplitterClient::new(&env, &contract_id);
+
+    let token = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    // Zero share must be rejected (#1444)
+    let zero_err = client
+        .try_initialize(
+            &token,
+            &vec![&env, alice.clone(), bob.clone()],
+            &vec![&env, 10_000_u32, 0_u32],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(zero_err, SplitterError::InvalidShares.into());
+
+    // Overflowing shares sum must return InvalidShares rather than panicking on arithmetic (#1444)
+    let overflow_err = client
+        .try_initialize(
+            &token,
+            &vec![&env, alice.clone(), bob.clone()],
+            &vec![&env, u32::MAX, 10_001_u32],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(overflow_err, SplitterError::InvalidShares.into());
+
+    // Duplicate beneficiary addresses must be rejected (#1444)
+    let dup_err = client
+        .try_initialize(
+            &token,
+            &vec![&env, alice.clone(), alice.clone()],
+            &vec![&env, 5_000_u32, 5_000_u32],
+        )
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(dup_err, SplitterError::DuplicateBeneficiary.into());
+}
+
+#[test]
+fn test_persistent_config_ttl_extended_on_reads() {
+    use crate::storage::{DataKey, LEDGER_TTL_BUMP};
+    use soroban_sdk::testutils::{storage::Persistent as _, Ledger};
+
+    let env = Env::default();
+    let contract_id = env.register(RoyaltySplitter, ());
+    let client = RoyaltySplitterClient::new(&env, &contract_id);
+
+    let token = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    client.initialize(
+        &token,
+        &vec![&env, alice.clone(), bob.clone()],
+        &vec![&env, 6_000_u32, 4_000_u32],
+    );
+
+    // Advance ledger past threshold so read-side TTL extensions trigger (#1445)
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 350_000;
+    });
+
+    assert_eq!(client.get_token(), token);
+    assert_eq!(
+        client.get_beneficiaries(),
+        vec![&env, alice.clone(), bob.clone()]
+    );
+    assert_eq!(client.get_shares(), vec![&env, 6_000_u32, 4_000_u32]);
+    assert_eq!(client.get_share(&alice), 6_000_u32);
+
+    let current_seq = env.ledger().sequence();
+    env.as_contract(&contract_id, || {
+        assert!(env.storage().persistent().get_ttl(&DataKey::Initialized) >= LEDGER_TTL_BUMP);
+        assert!(env.storage().persistent().get_ttl(&DataKey::Token) >= LEDGER_TTL_BUMP);
+        assert!(env.storage().persistent().get_ttl(&DataKey::Beneficiaries) >= LEDGER_TTL_BUMP);
+        assert!(env.storage().persistent().get_ttl(&DataKey::Shares) >= LEDGER_TTL_BUMP);
+    });
+    assert!(current_seq >= 350_000);
+}

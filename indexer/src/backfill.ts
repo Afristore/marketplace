@@ -20,6 +20,8 @@ function getContractIds(): string[] {
   return [
     process.env.MARKETPLACE_CONTRACT_ID || '',
     process.env.LAUNCHPAD_CONTRACT_ID || '',
+    process.env.STAKING_CONTRACT_ID || '',
+    process.env.LENDING_CONTRACT_ID || '',
   ].filter(Boolean);
 }
 

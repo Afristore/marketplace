@@ -27,6 +27,8 @@ pub enum Error {
     InsufficientBalance = 4,
     LengthMismatch = 5,
     NotCreator = 6,
+    /// royalty_bps must be ≤ 10 000 (100%).
+    InvalidRoyalty = 7,
 }
 
 // ─── Storage Keys ─────────────────────────────────────────────────────────────
@@ -66,6 +68,9 @@ impl NormalNFT1155 {
     ) -> Result<(), Error> {
         if env.storage().instance().has(&DataKey::Initialized) {
             return Err(Error::AlreadyInitialized);
+        }
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
         }
         env.storage().instance().set(&DataKey::Initialized, &true);
         env.storage().instance().set(&DataKey::Creator, &creator);
@@ -496,6 +501,9 @@ impl NormalNFT1155 {
     pub fn update_royalty(env: Env, receiver: Address, bps: u32) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         Self::only_creator(&env)?;
+        if bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
         env.storage()
             .instance()
             .set(&DataKey::RoyaltyReceiver, &receiver);

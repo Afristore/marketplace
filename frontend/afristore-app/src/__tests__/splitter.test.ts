@@ -68,13 +68,13 @@ describe("splitter.ts", () => {
     it("should have correct structure", () => {
       const recipient: SplitterRecipient = {
         address: "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN",
-        percentage: 50,
+        shareBps: 5000,
       };
       
       expect(recipient.address).toBeDefined();
-      expect(recipient.percentage).toBeDefined();
+      expect(recipient.shareBps).toBeDefined();
       expect(typeof recipient.address).toBe("string");
-      expect(typeof recipient.percentage).toBe("number");
+      expect(typeof recipient.shareBps).toBe("number");
     });
   });
 });

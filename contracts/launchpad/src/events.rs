@@ -39,3 +39,60 @@ pub fn publish_staking_deploy(
         (creator.clone(), nft_address.clone(), pool_address.clone()),
     );
 }
+
+#[allow(deprecated)]
+pub fn publish_wasm_hashes(
+    env: &Env,
+    normal_721: &soroban_sdk::BytesN<32>,
+    normal_1155: &soroban_sdk::BytesN<32>,
+    lazy_721: &soroban_sdk::BytesN<32>,
+    lazy_1155: &soroban_sdk::BytesN<32>,
+) {
+    env.events().publish(
+        (symbol_short!("wasm_set"),),
+        (
+            normal_721.clone(),
+            normal_1155.clone(),
+            lazy_721.clone(),
+            lazy_1155.clone(),
+        ),
+    );
+}
+
+#[allow(deprecated)]
+pub fn publish_staking_wasm_hash(env: &Env, hash: &soroban_sdk::BytesN<32>) {
+    env.events()
+        .publish((symbol_short!("stk_wasm"),), hash.clone());
+}
+
+#[allow(deprecated)]
+pub fn publish_royalty_splitter_wasm_hash(env: &Env, hash: &soroban_sdk::BytesN<32>) {
+    env.events()
+        .publish((symbol_short!("roy_wasm"),), hash.clone());
+}
+
+#[allow(deprecated)]
+pub fn publish_admin_transfer(env: &Env, old_admin: &Address, new_admin: &Address) {
+    env.events().publish(
+        (symbol_short!("admin_xf"),),
+        (old_admin.clone(), new_admin.clone()),
+    );
+}
+
+#[allow(deprecated)]
+pub fn publish_platform_fee(env: &Env, receiver: &Address, fee: u32) {
+    env.events()
+        .publish((symbol_short!("fee_set"),), (receiver.clone(), fee));
+}
+
+#[allow(deprecated)]
+pub fn publish_platform_fee_token(env: &Env, token: &Address) {
+    env.events()
+        .publish((symbol_short!("fee_tok"),), token.clone());
+}
+
+#[allow(deprecated)]
+pub fn publish_currency_approval(env: &Env, currency: &Address, approved: bool) {
+    env.events()
+        .publish((symbol_short!("currency"),), (currency.clone(), approved));
+}

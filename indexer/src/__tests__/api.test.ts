@@ -1,6 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import express from 'express';
+import { ipKeyGenerator } from 'express-rate-limit';
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
+import { strictRateLimiter } from '../api/rate-limit-middleware.js';
 
 // ── Mock Prisma before importing the router ───────────────────────────────────
 
@@ -20,10 +23,17 @@ const mockPrisma = vi.hoisted(() => {
     },
     stakedNFT: {
       findMany: vi.fn(),
+      count: vi.fn().mockResolvedValue(0),
     },
     collection: {
       findMany: vi.fn(),
       findUnique: vi.fn(),
+      count: vi.fn().mockResolvedValue(0),
+    },
+    auction: {
+      findMany: vi.fn(),
+      findUnique: vi.fn(),
+      count: vi.fn().mockResolvedValue(0),
     },
     userPreferences: {
       findUnique: vi.fn(),
@@ -77,6 +87,27 @@ import router, { eventMatchesWallet } from '../api/routes';
 const app = express();
 app.use(express.json());
 app.use(router);
+
+// Reset the actual middleware's loopback counters between independent API
+// tests. Rate-limit behavior itself is covered by the dedicated suites.
+beforeEach(() => {
+  strictRateLimiter.resetKey(ipKeyGenerator('::ffff:127.0.0.1'));
+  strictRateLimiter.resetKey(ipKeyGenerator('127.0.0.1'));
+});
+
+const walletKp = Keypair.random();
+const WALLET = walletKp.publicKey();
+
+function signChallenge(
+  address: string = WALLET,
+  kp: Keypair = walletKp,
+  timestamp: number | null = Date.now(),
+): { challenge: string; signature: string } {
+  const timestampLine = timestamp === null ? '' : `\nTimestamp: ${timestamp}`;
+  const challenge = `afristore-preferences-auth\nAddress: ${address}${timestampLine}`;
+  const signature = kp.sign(Buffer.from(challenge, 'utf8')).toString('base64');
+  return { challenge: encodeURIComponent(challenge), signature };
+}
 
 describe('lending endpoints under the production /api mount', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -420,10 +451,12 @@ describe('GET /collections', () => {
   it('returns all collections', async () => {
     const sample = [{ contractAddress: 'CA', kind: 'normal_721', creator: 'GC', deployedAtLedger: 100 }];
     mockPrisma.collection.findMany.mockResolvedValue(sample);
+    mockPrisma.collection.count.mockResolvedValue(1);
 
     const res = await request(app).get('/collections');
     expect(res.status).toBe(200);
-    expect(Array.isArray(res.body)).toBe(true);
+    expect(Array.isArray(res.body.items)).toBe(true);
+    expect(res.body.total).toBe(1);
   });
 
   it('filters by kind query param', async () => {
@@ -457,10 +490,12 @@ describe('GET /creators/:address/collections', () => {
   it('returns collections for a specific creator', async () => {
     const sample = [{ contractAddress: 'CA', kind: 'lazy_1155', creator: 'GCREATOR', deployedAtLedger: 200 }];
     mockPrisma.collection.findMany.mockResolvedValue(sample);
+    mockPrisma.collection.count.mockResolvedValue(1);
 
     const res = await request(app).get('/creators/GCREATOR/collections');
     expect(res.status).toBe(200);
-    expect(Array.isArray(res.body)).toBe(true);
+    expect(Array.isArray(res.body.items)).toBe(true);
+    expect(res.body.total).toBe(1);
   });
 
   it('filters by creator address', async () => {
@@ -841,31 +876,83 @@ describe('GET /wallets/:address/portfolio', () => {
   });
 });
 
+describe('GET /wallets/:address/tokens', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('resolves artwork metadata for staked tokens from their indexed listing', async () => {
+    const tokenAddress = 'C_COLLECTION';
+    const listing = {
+      collection: tokenAddress,
+      nftTokenId: 7n,
+      metadataCid: 'artwork-cid',
+      title: 'Indexed title',
+      updatedAtLedger: 10,
+    };
+    mockPrisma.listing.findMany
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([listing]);
+    mockPrisma.stakedNFT.findMany.mockResolvedValue([
+      {
+        owner: WALLET,
+        tokenAddress,
+        collection: tokenAddress,
+        tokenId: 7n,
+        stakedAt: new Date('2026-01-01T00:00:00.000Z'),
+        status: 'Active',
+        rewardsEarned: '0',
+      },
+    ]);
+    mockResolveMetadataJson.mockResolvedValue({
+      title: 'Staked artwork',
+      image: 'ipfs://artwork-image-cid',
+    });
+
+    const res = await request(app).get(`/wallets/${WALLET}/tokens`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.stakedNFTs[0]).toEqual(
+      expect.objectContaining({
+        collection: tokenAddress,
+        tokenId: '7',
+        name: 'Staked artwork',
+        image: 'ipfs://artwork-image-cid',
+      }),
+    );
+    expect(mockResolveMetadataJson).toHaveBeenCalledWith('artwork-cid');
+  });
+});
+
 // ── PUT /wallets/:address/preferences (POST /settings) ───────────────────────
 
 describe('PUT /wallets/:address/preferences', () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    await strictRateLimiter.resetKey('127.0.0.1');
+  });
 
   it('creates a new preferences record via upsert when none exists', async () => {
     const savedPrefs = {
-      walletAddress: 'GWALLET',
+      walletAddress: WALLET,
       theme: 'light',
       currency: 'USDC',
       priceAlerts: true,
     };
     mockPrisma.userPreferences.upsert.mockResolvedValue(savedPrefs);
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GWALLET/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({ theme: 'light', currency: 'USDC', priceAlerts: true });
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual(savedPrefs);
     expect(mockPrisma.userPreferences.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { walletAddress: 'GWALLET' },
+        where: { walletAddress: WALLET },
         create: expect.objectContaining({
-          walletAddress: 'GWALLET',
+          walletAddress: WALLET,
           theme: 'light',
           currency: 'USDC',
           priceAlerts: true,
@@ -874,37 +961,157 @@ describe('PUT /wallets/:address/preferences', () => {
     );
   });
 
-  it('persists the full preference payload including notification and language fields', async () => {
+  it('persists theme/currency/priceAlerts/language fields', async () => {
     mockPrisma.userPreferences.upsert.mockResolvedValue({});
+    const auth = signChallenge();
 
     await request(app)
-      .put('/wallets/GWALLET/preferences')
-      .send({ theme: 'dark', currency: 'NGN', priceAlerts: true, offerUpdates: false, auctionEndings: false, language: 'fr' });
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 'dark', currency: 'NGN', priceAlerts: true, language: 'fr' });
 
     const args = mockPrisma.userPreferences.upsert.mock.calls[0][0];
-    const expected = { theme: 'dark', currency: 'NGN', priceAlerts: true, offerUpdates: false, auctionEndings: false, language: 'fr' };
+    const expected = { theme: 'dark', currency: 'NGN', priceAlerts: true, language: 'fr' };
     expect(args.update).toEqual(expected);
-    expect(args.create).toEqual({ walletAddress: 'GWALLET', ...expected });
+    expect(args.create).toEqual({ walletAddress: WALLET, ...expected });
+  });
+
+  it('rejects unknown fields with 400 field errors', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 'dark', offerUpdates: false });
+
+    expect(res.status).toBe(400);
+    expect(res.body.fields).toBeDefined();
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-boolean priceAlerts strings', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ priceAlerts: 'false' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.fields?.priceAlerts).toBeDefined();
+  });
+
+  it('rejects invalid preference field types and overlong language values', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 1, currency: 123, language: 'x'.repeat(17) });
+
+    expect(res.status).toBe(400);
+    expect(res.body.fields).toEqual(
+      expect.objectContaining({
+        theme: expect.any(String),
+        currency: expect.any(String),
+        language: expect.any(String),
+      }),
+    );
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid currency and theme values', async () => {
+    const auth = signChallenge();
+    const badCurrency = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ currency: 'BTC' });
+    expect(badCurrency.status).toBe(400);
+    expect(badCurrency.body.fields?.currency).toBeDefined();
+
+    const auth2 = signChallenge();
+    const badTheme = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth2.challenge)
+      .set('x-wallet-signature', auth2.signature)
+      .send({ theme: 'neon' });
+    expect(badTheme.status).toBe(400);
+    expect(badTheme.body.fields?.theme).toBeDefined();
+  });
+
+  it('requires a signed challenge (401 when missing)', async () => {
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .send({ theme: 'dark' });
+    expect(res.status).toBe(401);
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects signed challenges without a timestamp or with an expired timestamp', async () => {
+    const missingTimestamp = signChallenge(WALLET, walletKp, null);
+    const missingTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', missingTimestamp.challenge)
+      .set('x-wallet-signature', missingTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(missingTimestampRes.status).toBe(401);
+
+    const expiredTimestamp = signChallenge(WALLET, walletKp, Date.now() - 6 * 60 * 1000);
+    const expiredTimestampRes = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', expiredTimestamp.challenge)
+      .set('x-wallet-signature', expiredTimestamp.signature)
+      .send({ theme: 'dark' });
+    expect(expiredTimestampRes.status).toBe(401);
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 when signature does not match the path address', async () => {
+    const other = Keypair.random();
+    const auth = signChallenge(WALLET, other);
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 'dark' });
+    expect(res.status).toBe(401);
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects invalid Stellar public keys', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put('/wallets/GWALLET/preferences')
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 'dark' });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/Invalid Stellar public key/i);
   });
 
   it('updates an existing preferences record via upsert', async () => {
     const updatedPrefs = {
-      walletAddress: 'GWALLET',
+      walletAddress: WALLET,
       theme: 'dark',
       currency: 'XLM',
       priceAlerts: false,
     };
     mockPrisma.userPreferences.upsert.mockResolvedValue(updatedPrefs);
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GWALLET/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({ theme: 'dark', currency: 'XLM', priceAlerts: false });
 
     expect(res.status).toBe(200);
     expect(res.body).toEqual(updatedPrefs);
     expect(mockPrisma.userPreferences.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { walletAddress: 'GWALLET' },
+        where: { walletAddress: WALLET },
         update: expect.objectContaining({
           theme: 'dark',
           currency: 'XLM',
@@ -916,14 +1123,17 @@ describe('PUT /wallets/:address/preferences', () => {
 
   it('handles partial updates with only theme provided', async () => {
     mockPrisma.userPreferences.upsert.mockResolvedValue({
-      walletAddress: 'GWALLET',
+      walletAddress: WALLET,
       theme: 'light',
       currency: 'XLM',
       priceAlerts: false,
     });
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GWALLET/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({ theme: 'light' });
 
     expect(res.status).toBe(200);
@@ -936,21 +1146,24 @@ describe('PUT /wallets/:address/preferences', () => {
 
   it('uses defaults for create when fields are omitted', async () => {
     mockPrisma.userPreferences.upsert.mockResolvedValue({
-      walletAddress: 'GWALLET',
+      walletAddress: WALLET,
       theme: 'dark',
       currency: 'XLM',
       priceAlerts: false,
     });
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GWALLET/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({});
 
     expect(res.status).toBe(200);
     expect(mockPrisma.userPreferences.upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         create: expect.objectContaining({
-          walletAddress: 'GWALLET',
+          walletAddress: WALLET,
           theme: 'dark',
           currency: 'XLM',
           priceAlerts: false,
@@ -961,9 +1174,12 @@ describe('PUT /wallets/:address/preferences', () => {
 
   it('returns 500 when Prisma throws during upsert', async () => {
     mockPrisma.userPreferences.upsert.mockRejectedValue(new Error('DB down'));
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GWALLET/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({ theme: 'dark' });
 
     expect(res.status).toBe(500);
@@ -972,14 +1188,17 @@ describe('PUT /wallets/:address/preferences', () => {
 
   it('passes undefined update fields when body is empty so Prisma ignores them', async () => {
     mockPrisma.userPreferences.upsert.mockResolvedValue({
-      walletAddress: 'GEMPTY',
+      walletAddress: WALLET,
       theme: 'dark',
       currency: 'XLM',
       priceAlerts: false,
     });
+    const auth = signChallenge();
 
     const res = await request(app)
-      .put('/wallets/GEMPTY/preferences')
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
       .send({});
 
     expect(res.status).toBe(200);
@@ -1421,17 +1640,17 @@ describe('GET /lending/listings — transactional consistency', () => {
     expect(res.body.error).toBe('Failed to fetch lending listings');
   });
 
-  it('filters by collection and currency query params', async () => {
+  it('filters by collection and ignores unsupported currency query param', async () => {
     mockPrisma.lendingListing.findMany.mockResolvedValue([]);
     mockPrisma.lendingListing.count.mockResolvedValue(0);
 
     await request(app).get('/lending/listings?collection=CNFT123&currency=USDC');
 
     expect(mockPrisma.lendingListing.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: 'Open', nftContract: 'CNFT123', currency: 'USDC' },
+      where: { status: 'Open', nftContract: 'CNFT123' },
     }));
     expect(mockPrisma.lendingListing.count).toHaveBeenCalledWith(expect.objectContaining({
-      where: { status: 'Open', nftContract: 'CNFT123', currency: 'USDC' },
+      where: { status: 'Open', nftContract: 'CNFT123' },
     }));
   });
 });
@@ -1592,9 +1811,9 @@ describe('GET /offers', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(1);
-    expect(res.body.offers).toHaveLength(1);
-    expect(res.body.offers[0].offerId).toBe('10');
-    expect(res.body.offers[0].listing.listing_id).toBe('1');
+    expect(res.body.items).toHaveLength(1);
+    expect(res.body.items[0].offerId).toBe('10');
+    expect(res.body.items[0].listing.listing_id).toBe('1');
     expect(mockPrisma.offer.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { offerer: 'GOFFERER', status: 'Pending' },
       take: 10,
@@ -1622,7 +1841,7 @@ describe('GET /offers', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.total).toBe(1);
-    expect(res.body.offers[0].listing.artist).toBe('GABC123');
+    expect(res.body.items[0].listing.artist).toBe('GABC123');
     expect(mockPrisma.listing.findMany).toHaveBeenCalledWith({
       where: {
         OR: [{ owner: 'GABC123' }, { owner: null, artist: 'GABC123' }],
@@ -1639,7 +1858,7 @@ describe('GET /offers', () => {
     const res = await request(app).get('/offers?owner=GNONE');
 
     expect(res.status).toBe(200);
-    expect(res.body).toEqual({ offers: [], total: 0 });
+    expect(res.body).toEqual({ items: [], total: 0 });
     expect(mockPrisma.offer.findMany).not.toHaveBeenCalled();
   });
 

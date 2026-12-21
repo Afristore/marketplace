@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, useCallback, useMemo, Suspense } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useWalletContext } from "@/context/WalletContext";
@@ -14,7 +14,7 @@ import {
   getStakingPoolConfig,
   type StakingPoolConfig,
 } from "@/lib/staking";
-import { config } from "@/lib/config";
+import { indexerApiUrl } from "@/lib/indexer-url";
 import {
   AlertCircle,
   CheckCircle,
@@ -41,6 +41,7 @@ interface StakedItem {
 
 function StakingPageContent() {
   const searchParams = useSearchParams();
+  const queryCollection = searchParams.get("collection");
   const { publicKey, isConnected, isConnecting } = useWalletContext();
   const { tokens: ownedNfts, isLoading: nftsLoading, refresh: refreshNFTs } =
     useOwnedNFTs(publicKey);
@@ -63,7 +64,28 @@ function StakingPageContent() {
   const [pendingRewards, setPendingRewards] = useState(0);
   const [activeTab, setActiveTab] = useState<"unstaked" | "staked">("unstaked");
 
-  const loadPool = useCallback(async (nftAddress: string) => {
+  const ownedCollections = useMemo(
+    () => [
+      ...new Set(
+        ownedNfts
+          .map((nft) => nft.collectionAddress)
+          .filter((address): address is string => Boolean(address)),
+      ),
+    ],
+    [ownedNfts],
+  );
+  const ownedNftMetadata = useMemo(
+    () =>
+      new Map(
+        ownedNfts.map((nft) => [
+          `${nft.collectionAddress}-${nft.tokenId}`,
+          nft,
+        ]),
+      ),
+    [ownedNfts],
+  );
+
+  const loadPool = useCallback(async (nftAddress: string, knownPool?: string) => {
     const trimmed = nftAddress.trim();
     if (!trimmed.startsWith("C") || trimmed.length < 56) {
       setError("Enter a valid NFT contract address (starts with C).");
@@ -73,8 +95,10 @@ function StakingPageContent() {
     setIsLoadingPool(true);
     setPoolAddress(null);
     setPoolConfig(null);
+    setStakedNfts([]);
+    setSelectedIds(new Set());
     try {
-      const pool = await getStakingPoolByNft(trimmed);
+      const pool = knownPool ?? (await getStakingPoolByNft(trimmed));
       if (!pool) {
         setError(
           "No staking pool found for this collection. Creators can deploy one from the setup page.",
@@ -83,13 +107,26 @@ function StakingPageContent() {
         return;
       }
       setActiveCollection(trimmed);
-      const [cfg, stakedTotal] = await Promise.all([
+      const [cfgResult, stakedResult] = await Promise.allSettled([
         getStakingPoolConfig(pool),
         import("@/lib/staking").then((m) => m.totalStaked(pool)),
       ]);
+      if (cfgResult.status === "rejected") {
+        setPoolAddress(null);
+        setPoolConfig(null);
+        setError(
+          cfgResult.reason instanceof Error
+            ? `Staking pool config is unreadable: ${cfgResult.reason.message}`
+            : "Staking pool config is unreadable",
+        );
+        return;
+      }
+      // Only expose the pool once config resolved — avoids poolConfig! crashes.
+      setPoolConfig(cfgResult.value);
       setPoolAddress(pool);
-      setPoolConfig(cfg);
-      setPoolStakedCount(stakedTotal);
+      if (stakedResult.status === "fulfilled") {
+        setPoolStakedCount(stakedResult.value);
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to load staking pool");
     } finally {
@@ -98,23 +135,81 @@ function StakingPageContent() {
   }, []);
 
   useEffect(() => {
-    const fromQuery = searchParams.get("collection");
-    if (fromQuery) {
-      setCollectionInput(fromQuery);
-      loadPool(fromQuery);
+    if (queryCollection) {
+      setCollectionInput(queryCollection);
+      loadPool(queryCollection);
     }
-  }, [searchParams, loadPool]);
+  }, [queryCollection, loadPool]);
+
+  useEffect(() => {
+    if (
+      queryCollection ||
+      nftsLoading ||
+      activeCollection ||
+      ownedCollections.length === 0
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingPool(true);
+    void (async () => {
+      const results = await Promise.allSettled(
+        ownedCollections.map(async (address) => ({
+          address,
+          pool: await getStakingPoolByNft(address),
+        })),
+      );
+      if (cancelled) return;
+
+      const match = results.find(
+        (result) => result.status === "fulfilled" && result.value.pool,
+      );
+      if (match?.status === "fulfilled" && match.value.pool) {
+        setCollectionInput(match.value.address);
+        await loadPool(match.value.address, match.value.pool);
+        return;
+      }
+
+      if (results.every((result) => result.status === "rejected")) {
+        setError("Unable to check staking pools for your collections.");
+      } else {
+        setError("None of your collections has a deployed staking pool yet.");
+      }
+      setIsLoadingPool(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeCollection,
+    loadPool,
+    nftsLoading,
+    ownedCollections,
+    queryCollection,
+  ]);
 
   const fetchStakedNfts = useCallback(async () => {
     if (!publicKey || !activeCollection) return;
     setIsLoadingStaked(true);
     try {
       const res = await fetch(
-        `${config.indexerUrl}/wallets/${encodeURIComponent(publicKey)}/staked`,
+        indexerApiUrl(`/wallets/${encodeURIComponent(publicKey)}/staked`),
       );
       if (res.ok) {
         const data = await res.json();
-        const mapped = (data || [])
+        const rows: Array<{
+          tokenAddress: string;
+          tokenId: string;
+          stakedAt: string;
+          rewardsEarned?: string;
+        }> = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.items)
+            ? data.items
+            : [];
+        const mapped = rows
           .filter(
             (item: { tokenAddress: string }) =>
               item.tokenAddress === activeCollection,
@@ -124,14 +219,21 @@ function StakingPageContent() {
             tokenId: string;
             stakedAt: string;
             rewardsEarned?: string;
-          }) => ({
-            id: `${item.tokenAddress}-${item.tokenId}`,
-            collectionAddress: item.tokenAddress,
-            tokenId: Number(item.tokenId),
-            name: `NFT #${item.tokenId}`,
-            stakedAt: item.stakedAt,
-            rewardsEarned: item.rewardsEarned || "0",
-          }));
+          }) => {
+            const tokenId = Number(item.tokenId);
+            const metadata = ownedNftMetadata.get(
+              `${item.tokenAddress}-${tokenId}`,
+            );
+            return {
+              id: `${item.tokenAddress}-${item.tokenId}`,
+              collectionAddress: item.tokenAddress,
+              tokenId,
+              name: metadata?.name || `NFT #${item.tokenId}`,
+              image: metadata?.image,
+              stakedAt: item.stakedAt,
+              rewardsEarned: item.rewardsEarned || "0",
+            };
+          });
         setStakedNfts(mapped);
       }
     } catch {
@@ -142,14 +244,20 @@ function StakingPageContent() {
           const positions = await getUserStakes(publicKey, poolAddress);
           const mapped = positions
             .filter((p) => p.token_address === activeCollection)
-            .map((p) => ({
-              id: `${p.token_address}-${p.token_id}`,
-              collectionAddress: p.token_address,
-              tokenId: p.token_id,
-              name: `NFT #${p.token_id}`,
-              stakedAt: String(p.staked_at),
-              rewardsEarned: p.rewards_earned,
-            }));
+            .map((p) => {
+              const metadata = ownedNftMetadata.get(
+                `${p.token_address}-${p.token_id}`,
+              );
+              return {
+                id: `${p.token_address}-${p.token_id}`,
+                collectionAddress: p.token_address,
+                tokenId: p.token_id,
+                name: metadata?.name || `NFT #${p.token_id}`,
+                image: metadata?.image,
+                stakedAt: String(p.staked_at),
+                rewardsEarned: p.rewards_earned,
+              };
+            });
           setStakedNfts(mapped);
         } catch {
           /* ignore */
@@ -158,7 +266,7 @@ function StakingPageContent() {
     } finally {
       setIsLoadingStaked(false);
     }
-  }, [publicKey, activeCollection, poolAddress]);
+  }, [publicKey, activeCollection, ownedNftMetadata, poolAddress]);
 
   const fetchPendingRewards = useCallback(async () => {
     if (!publicKey || !poolAddress) {
@@ -354,7 +462,7 @@ function StakingPageContent() {
                 NFT Staking
               </h1>
               <p className="max-w-xl text-xl text-white/60 font-inter leading-relaxed">
-                Load a collection&apos;s staking pool to stake NFTs and earn
+                Choose one of your collections with a staking pool to earn
                 rewards
               </p>
             </div>
@@ -370,34 +478,49 @@ function StakingPageContent() {
       </div>
 
       <div className="mx-auto max-w-7xl px-4 sm:px-6 space-y-6">
-        {/* Collection lookup */}
+        {/* Collection picker */}
         <div className="glass-card rounded-3xl p-6 border border-white/5">
           <h2 className="text-sm font-bold uppercase tracking-widest text-white/40 mb-4">
-            NFT Collection Address
+            Your NFT Collections
           </h2>
           <div className="flex flex-col sm:flex-row gap-3">
-            <input
-              type="text"
+            <select
+              aria-label="NFT collection"
               value={collectionInput}
-              onChange={(e) => setCollectionInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") loadPool(collectionInput);
+              onChange={(e) => {
+                const address = e.target.value;
+                setCollectionInput(address);
+                if (address) {
+                  loadPool(address);
+                } else {
+                  setActiveCollection("");
+                  setPoolAddress(null);
+                  setPoolConfig(null);
+                  setStakedNfts([]);
+                  setSelectedIds(new Set());
+                  setError(null);
+                }
               }}
-              placeholder="Paste NFT contract address (C...)"
-              className="flex-1 rounded-xl bg-white/5 border border-white/5 px-4 py-3 text-sm font-mono text-white placeholder:text-white/30 focus:outline-none focus:border-brand-500/50"
-            />
-            <button
-              onClick={() => loadPool(collectionInput)}
-              disabled={isLoadingPool || !collectionInput.trim()}
-              className="inline-flex items-center justify-center gap-2 rounded-xl bg-brand-500 px-6 py-3 text-sm font-bold text-white hover:bg-brand-600 disabled:opacity-50 transition-all"
+              disabled={nftsLoading || isLoadingPool || ownedCollections.length === 0}
+              className="flex-1 rounded-xl bg-white/5 border border-white/5 px-4 py-3 text-sm font-mono text-white focus:outline-none focus:border-brand-500/50 disabled:opacity-50"
             >
-              {isLoadingPool ? (
-                <Loader2 size={16} className="animate-spin" />
-              ) : (
-                <Search size={16} />
+              <option value="">
+                {nftsLoading
+                  ? "Loading your collections..."
+                  : ownedCollections.length
+                    ? "Select an owned collection"
+                    : "No owned collections found"}
+              </option>
+              {collectionInput && !ownedCollections.includes(collectionInput) && (
+                <option value={collectionInput}>{collectionInput}</option>
               )}
-              Load Pool
-            </button>
+              {ownedCollections.map((address) => (
+                <option key={address} value={address}>
+                  {address}
+                </option>
+              ))}
+            </select>
+            {isLoadingPool && <Loader2 size={20} className="animate-spin self-center" />}
           </div>
         </div>
 
@@ -673,7 +796,15 @@ function StakingPageContent() {
                       Staked
                     </div>
                     <div className="aspect-square bg-white/5 flex items-center justify-center">
-                      <Layers size={48} className="text-white/20" />
+                      {nft.image ? (
+                        <img
+                          src={nft.image}
+                          alt={nft.name || `NFT #${nft.tokenId}`}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Layers size={48} className="text-white/20" />
+                      )}
                     </div>
                     <div className="p-4 space-y-3">
                       <p className="font-display font-bold text-white truncate">
@@ -705,7 +836,7 @@ function StakingPageContent() {
           <EmptyState
             icon={<Search size={32} />}
             title="Select a collection"
-            description="Paste an NFT contract address above to load its staking pool and start earning rewards."
+            description="Choose one of your owned collections above to load its staking pool and start earning rewards."
           />
         )}
       </div>

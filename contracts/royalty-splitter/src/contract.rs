@@ -33,9 +33,23 @@ impl RoyaltySplitter {
             panic_with_error!(&env, SplitterError::LengthMismatch);
         }
 
+        for i in 0..beneficiaries.len() {
+            let addr = beneficiaries.get(i).unwrap();
+            for j in (i + 1)..beneficiaries.len() {
+                if beneficiaries.get(j).unwrap() == addr {
+                    panic_with_error!(&env, SplitterError::DuplicateBeneficiary);
+                }
+            }
+        }
+
         let mut total: u32 = 0;
         for share in shares.iter() {
-            total += share;
+            if share == 0 {
+                panic_with_error!(&env, SplitterError::InvalidShares);
+            }
+            total = total
+                .checked_add(share)
+                .unwrap_or_else(|| panic_with_error!(&env, SplitterError::InvalidShares));
         }
         if total != 10_000 {
             panic_with_error!(&env, SplitterError::InvalidShares);
@@ -57,6 +71,8 @@ impl RoyaltySplitter {
         if !is_initialized(&env) {
             panic_with_error!(&env, SplitterError::NotInitialized);
         }
+
+        caller.require_auth();
 
         env.storage()
             .instance()
@@ -133,16 +149,25 @@ impl RoyaltySplitter {
         events::publish_token_rescued(&env, token_address, recipient, balance);
     }
 
-    pub fn get_token(env: Env) -> Address {
-        load_token(&env)
+    pub fn get_token(env: Env) -> Result<Address, SplitterError> {
+        if !is_initialized(&env) {
+            return Err(SplitterError::NotInitialized);
+        }
+        Ok(load_token(&env))
     }
 
-    pub fn get_beneficiaries(env: Env) -> Vec<Address> {
-        load_beneficiaries(&env)
+    pub fn get_beneficiaries(env: Env) -> Result<Vec<Address>, SplitterError> {
+        if !is_initialized(&env) {
+            return Err(SplitterError::NotInitialized);
+        }
+        Ok(load_beneficiaries(&env))
     }
 
-    pub fn get_shares(env: Env) -> Vec<u32> {
-        load_shares(&env)
+    pub fn get_shares(env: Env) -> Result<Vec<u32>, SplitterError> {
+        if !is_initialized(&env) {
+            return Err(SplitterError::NotInitialized);
+        }
+        Ok(load_shares(&env))
     }
 
     /// Retrieve the share percentage (in BPS) for a specific beneficiary.

@@ -178,7 +178,8 @@ impl LendingContract {
             return;
         }
 
-        let _ = token::Client::new(&env, &currency).decimals();
+        // Every token/USD conversion assumes 7-decimal token amounts.
+        oracle::require_supported_decimals(&env, &currency);
         set_currency_symbol(&env, &currency, &reflector_asset);
     }
 
@@ -375,6 +376,9 @@ impl LendingContract {
         if !is_currency_whitelisted(&env, &collateral_currency) {
             panic!("Collateral currency not whitelisted");
         }
+        // Defence in depth for currencies whitelisted before decimals were
+        // enforced in `whitelist_currency`.
+        oracle::require_supported_decimals(&env, &collateral_currency);
 
         let config = get_config(&env);
         let oracle_price = oracle::get_price_with_staleness(

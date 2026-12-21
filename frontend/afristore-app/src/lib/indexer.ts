@@ -4,7 +4,10 @@
 
 import axios, { AxiosError, isAxiosError } from "axios";
 import { config } from "./config";
+import { indexerApiUrl } from "./indexer-url";
+import { cidToGatewayUrl } from "./ipfs";
 import type { Listing, Auction, Offer } from "./contract";
+import { signWalletChallenge } from "./freighter";
 
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_RETRIES = 3;
@@ -66,6 +69,26 @@ function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
 }
 
+/** Unwrap list payloads: bare arrays or `{ items, total }` (or legacy keys). */
+function unwrapItems(raw: unknown): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  if (raw && typeof raw === "object") {
+    const o = raw as Record<string, unknown>;
+    for (const key of ["items", "offers", "listings", "auctions", "collections", "staked"]) {
+      if (Array.isArray(o[key])) return o[key] as unknown[];
+    }
+  }
+  return [];
+}
+
+function unwrapTotal(raw: unknown, fallback: number): number {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const t = (raw as Record<string, unknown>).total;
+    if (typeof t === "number" && Number.isFinite(t)) return t;
+  }
+  return fallback;
+}
+
 function isTransientAxiosError(e: unknown): boolean {
   if (!isAxiosError(e)) return false;
   if (e.code === "ECONNABORTED" || e.code === "ETIMEDOUT") return true;
@@ -82,7 +105,7 @@ async function httpGet<T>(url: string): Promise<T> {
 }
 
 async function fetchWithRetry<T>(path: string): Promise<T> {
-  const url = `${config.indexerUrl}${path}`;
+  const url = indexerApiUrl(path);
   let lastErr: unknown;
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
@@ -375,6 +398,7 @@ export async function getCollections(
     // With `page`, return that one page. Without it, page through every row so
     // callers such as the sitemap still see the full list.
     const collections: IndexerCollectionRow[] = [];
+    let total = 0;
     for (let offset = filter.page != null ? (filter.page - 1) * pageSize : 0; ; offset += pageSize) {
       const params = new URLSearchParams();
       if (filter.kind) params.set("kind", filter.kind);
@@ -382,11 +406,12 @@ export async function getCollections(
       params.set("limit", String(pageSize));
       params.set("offset", String(offset));
       const raw = await fetchWithRetry<unknown>(`/collections?${params.toString()}`);
-      if (!Array.isArray(raw)) break;
-      collections.push(...raw.filter(isIndexerCollectionRow));
-      if (filter.page != null || raw.length < pageSize || offset + pageSize >= INDEXER_MAX_OFFSET) break;
+      const pageItems = unwrapItems(raw).filter(isIndexerCollectionRow);
+      collections.push(...pageItems);
+      total = unwrapTotal(raw, collections.length);
+      if (filter.page != null || pageItems.length < pageSize || offset + pageSize >= INDEXER_MAX_OFFSET) break;
     }
-    return { collections, total: collections.length };
+    return { collections, total: filter.page != null ? total : collections.length };
   } catch (e) {
     console.warn(
       "[indexer] getCollections:",
@@ -460,7 +485,6 @@ export interface WalletPreferences {
   priceAlerts?: boolean;
   offerUpdates?: boolean;
   auctionEndings?: boolean;
-  language?: string;
 }
 
 /**
@@ -489,17 +513,29 @@ export async function getWalletPreferences(
 
 /**
  * Persist per-wallet preferences to the indexer.
+ * Sends a SEP-10-style signed challenge proving control of `publicKey`.
  */
 export async function putWalletPreferences(
   publicKey: string,
   prefs: Pick<WalletPreferences, "theme" | "currency" | "language" | "priceAlerts" | "offerUpdates" | "auctionEndings">,
 ): Promise<WalletPreferences> {
   if (!isNonEmptyString(publicKey)) return {};
-  const url = `${config.indexerUrl}/wallets/${encodeURIComponent(publicKey)}/preferences`;
+  const url = indexerApiUrl(`/wallets/${encodeURIComponent(publicKey)}/preferences`);
   try {
-    const res = await axios.put<WalletPreferences>(url, prefs, {
+    const auth = await signWalletChallenge(publicKey);
+    // Only forward fields the indexer schema accepts (strict validation).
+    const body: Record<string, unknown> = {};
+    if (prefs.theme !== undefined) body.theme = prefs.theme;
+    if (prefs.currency !== undefined) body.currency = prefs.currency;
+    if (prefs.language !== undefined) body.language = prefs.language;
+    if (prefs.priceAlerts !== undefined) body.priceAlerts = prefs.priceAlerts;
+    const res = await axios.put<WalletPreferences>(url, body, {
       timeout: DEFAULT_TIMEOUT_MS,
       validateStatus: (s) => s < 400,
+      headers: {
+        "x-wallet-challenge": encodeURIComponent(auth.challenge),
+        "x-wallet-signature": auth.signature,
+      },
     });
     return res.data;
   } catch (e) {
@@ -579,7 +615,7 @@ export function createWalletSSEConnection(
     return { close: () => {} };
   }
 
-  const url = `${config.indexerUrl}/wallets/${encodeURIComponent(walletAddress)}/events`;
+  const url = indexerApiUrl(`/wallets/${encodeURIComponent(walletAddress)}/events`);
 
   let eventSource: EventSource | null = null;
   let reconnectAttempts = 0;
@@ -726,9 +762,13 @@ export async function fetchAuctions(
     params.set("limit", String(INDEXER_PAGE_SIZE));
     params.set("offset", String(offset));
     const raw = await fetchWithRetry<unknown>(`/auctions?${params.toString()}`);
-    if (!Array.isArray(raw)) throw new Error("Invalid response from auction indexer");
-    auctions.push(...raw.map(normalizeAuction));
-    if (raw.length < INDEXER_PAGE_SIZE || offset + INDEXER_PAGE_SIZE >= INDEXER_MAX_OFFSET) break;
+    const isList =
+      Array.isArray(raw) ||
+      (raw != null && typeof raw === "object" && Array.isArray((raw as { items?: unknown }).items));
+    if (!isList) throw new Error("Invalid response from auction indexer");
+    const pageItems = unwrapItems(raw);
+    auctions.push(...pageItems.map(normalizeAuction));
+    if (pageItems.length < INDEXER_PAGE_SIZE || offset + INDEXER_PAGE_SIZE >= INDEXER_MAX_OFFSET) break;
   }
   return auctions;
 }
@@ -808,21 +848,18 @@ export async function fetchOffers(
   const q = params.toString();
   const raw = await fetchWithRetry<unknown>(`/offers${q ? `?${q}` : ""}`);
   if (raw == null) return { offers: [], total: 0 };
-  if (
-    typeof raw === "object" &&
-    !Array.isArray(raw) &&
-    Array.isArray((raw as { offers?: unknown }).offers)
-  ) {
-    const r = raw as { offers: unknown[]; total?: number };
-    return {
-      offers: r.offers.map(normalizeOffer),
-      total: r.total,
-    };
-  }
-  if (Array.isArray(raw)) {
-    return { offers: raw.map(normalizeOffer) };
-  }
-  throw new Error("Invalid response from offer indexer");
+  const isList =
+    Array.isArray(raw) ||
+    (raw != null &&
+      typeof raw === "object" &&
+      (Array.isArray((raw as { items?: unknown }).items) ||
+        Array.isArray((raw as { offers?: unknown }).offers)));
+  if (!isList) throw new Error("Invalid response from offer indexer");
+  const pageItems = unwrapItems(raw);
+  return {
+    offers: pageItems.map(normalizeOffer),
+    total: unwrapTotal(raw, pageItems.length),
+  };
 }
 
 /**
@@ -849,6 +886,38 @@ export interface OwnedToken {
   image?: string;
 }
 
+function normalizeOwnedToken(raw: unknown): OwnedToken | null {
+  if (!raw || typeof raw !== "object") return null;
+  const token = raw as Record<string, unknown>;
+  const metadata =
+    token.metadata && typeof token.metadata === "object"
+      ? (token.metadata as Record<string, unknown>)
+      : {};
+  const collectionAddress =
+    token.collectionAddress ?? token.tokenAddress ?? token.collection;
+  const tokenId = Number(token.tokenId ?? token.token_id ?? token.nftTokenId);
+  if (
+    typeof collectionAddress !== "string" ||
+    !collectionAddress ||
+    !Number.isSafeInteger(tokenId) ||
+    tokenId < 0
+  ) {
+    return null;
+  }
+  const name = token.name ?? token.title ?? metadata.title;
+  const image = token.image ?? metadata.image;
+  const imageUrl =
+    typeof image === "string" && image.trim()
+      ? cidToGatewayUrl(image)
+      : undefined;
+  return {
+    collectionAddress,
+    tokenId,
+    ...(typeof name === "string" ? { name } : {}),
+    ...(imageUrl ? { image: imageUrl } : {}),
+  };
+}
+
 /**
  * Fetch tokens owned by a specific wallet.
  */
@@ -859,6 +928,28 @@ export async function getOwnedTokens(publicKey: string): Promise<OwnedToken[]> {
       `/wallets/${encodeURIComponent(publicKey)}/tokens`,
     );
     if (Array.isArray(raw)) return raw as OwnedToken[];
+    if (raw && typeof raw === "object") {
+      const response = raw as Record<string, unknown>;
+      const rows = [
+        ...(Array.isArray(response.ownedListings) ? response.ownedListings : []),
+        ...(Array.isArray(response.stakedNFTs) ? response.stakedNFTs : []),
+      ];
+      const tokens = rows
+        .map(normalizeOwnedToken)
+        .filter((token): token is OwnedToken => token !== null);
+      const deduplicated = new Map<string, OwnedToken>();
+      for (const token of tokens) {
+        const key = `${token.collectionAddress}-${token.tokenId}`;
+        const existing = deduplicated.get(key);
+        deduplicated.set(key, {
+          ...existing,
+          ...token,
+          name: token.name || existing?.name,
+          image: token.image || existing?.image,
+        });
+      }
+      return [...deduplicated.values()];
+    }
     return [];
   } catch (e) {
     console.warn(

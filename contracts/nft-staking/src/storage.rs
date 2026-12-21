@@ -10,7 +10,7 @@ pub enum DataKey {
     TotalStaked,
     Admin,
     IsPaused,
-    TokenWhitelist,
+    Stakers,
     Initialized,
     NftAddress,
     RewardToken,
@@ -58,11 +58,24 @@ pub fn add_user_stake(env: &Env, user: &Address, position_key: DataKey) {
         .persistent()
         .get::<_, Vec<DataKey>>(&key)
         .unwrap_or_else(|| Vec::new(env));
+    let was_empty = stakes.is_empty();
     stakes.push_back(position_key);
     env.storage().persistent().set(&key, &stakes);
     env.storage()
         .persistent()
         .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    if was_empty {
+        let mut stakers = get_stakers(env);
+        if !stakers.iter().any(|s| s == *user) {
+            stakers.push_back(user.clone());
+            env.storage().persistent().set(&DataKey::Stakers, &stakers);
+            env.storage().persistent().extend_ttl(
+                &DataKey::Stakers,
+                LEDGER_TTL_THRESHOLD,
+                LEDGER_TTL_BUMP,
+            );
+        }
+    }
 }
 
 pub fn get_user_stakes(env: &Env, user: &Address) -> Vec<DataKey> {
@@ -105,6 +118,39 @@ pub fn remove_user_stake(env: &Env, user: &Address, position_key: &DataKey) {
     env.storage()
         .persistent()
         .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    if updated.is_empty() {
+        let stakers = get_stakers(env);
+        let mut next_stakers = Vec::new(env);
+        for s in stakers.iter() {
+            if s != *user {
+                next_stakers.push_back(s);
+            }
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::Stakers, &next_stakers);
+        env.storage().persistent().extend_ttl(
+            &DataKey::Stakers,
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_BUMP,
+        );
+    }
+}
+
+pub fn get_stakers(env: &Env) -> Vec<Address> {
+    let stakers = env
+        .storage()
+        .persistent()
+        .get::<DataKey, Vec<Address>>(&DataKey::Stakers)
+        .unwrap_or_else(|| Vec::new(env));
+    if env.storage().persistent().has(&DataKey::Stakers) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::Stakers,
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_BUMP,
+        );
+    }
+    stakers
 }
 
 pub fn set_total_staked(env: &Env, count: u64) {
@@ -119,6 +165,13 @@ pub fn set_total_staked(env: &Env, count: u64) {
 }
 
 pub fn get_total_staked(env: &Env) -> u64 {
+    if env.storage().persistent().has(&DataKey::TotalStaked) {
+        env.storage().persistent().extend_ttl(
+            &DataKey::TotalStaked,
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_BUMP,
+        );
+    }
     env.storage()
         .persistent()
         .get::<DataKey, u64>(&DataKey::TotalStaked)
@@ -164,5 +217,16 @@ pub fn set_reward_config(env: &Env, config: &crate::types::RewardConfig) {
 }
 
 pub fn get_reward_config(env: &Env) -> Option<crate::types::RewardConfig> {
-    env.storage().persistent().get(&DataKey::RewardConfig)
+    let config = env
+        .storage()
+        .persistent()
+        .get::<DataKey, crate::types::RewardConfig>(&DataKey::RewardConfig);
+    if config.is_some() {
+        env.storage().persistent().extend_ttl(
+            &DataKey::RewardConfig,
+            LEDGER_TTL_THRESHOLD,
+            LEDGER_TTL_BUMP,
+        );
+    }
+    config
 }
