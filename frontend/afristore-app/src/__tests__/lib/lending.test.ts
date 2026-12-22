@@ -8,6 +8,13 @@ import { createLendingListing } from "@/lib/lending";
 import { invokeContract } from "@/lib/contract";
 import { isE2eMockChain } from "@/lib/e2e-chain-mock";
 
+jest.mock("@/lib/config", () => ({
+  config: {
+    ...jest.requireActual("@/lib/config").config,
+    lendingContractId: "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+  },
+}));
+
 jest.mock("@/lib/contract", () => ({
   invokeContract: jest.fn(),
 }));

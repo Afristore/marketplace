@@ -174,10 +174,7 @@ impl LendingContract {
 
         // Oracle prices and settlement math assume 7-decimal fixed-point token
         // units. Reject tokens with any other precision instead of mispricing them.
-        let decimals = token::Client::new(&env, &currency).decimals();
-        if decimals != oracle::DECIMALS {
-            panic!("Unsupported token decimals: collateral currency must use 7 decimals");
-        }
+        oracle::require_supported_decimals(&env, &currency);
 
         if is_currency_whitelisted(&env, &currency)
             && get_currency_symbol(&env, &currency) == reflector_asset
@@ -381,6 +378,9 @@ impl LendingContract {
         if !is_currency_whitelisted(&env, &collateral_currency) {
             panic!("Collateral currency not whitelisted");
         }
+        // Defence in depth for currencies whitelisted before decimals were
+        // enforced in `whitelist_currency`.
+        oracle::require_supported_decimals(&env, &collateral_currency);
 
         let config = get_config(&env);
         let oracle_price = oracle::get_price_with_staleness(

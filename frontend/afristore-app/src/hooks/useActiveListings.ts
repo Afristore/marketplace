@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { config } from "@/lib/config";
+import { indexerApiUrl } from "@/lib/indexer-url";
 import { getReadableErrorMessage } from "@/lib/errors";
 import { useTransientErrorToast } from "./useTransientErrorToast";
 
@@ -59,7 +59,7 @@ export function useActiveListings(
     async function load() {
       try {
         const response = await fetch(
-          `${config.indexerUrl}/api/lending/listings?${query}`,
+          indexerApiUrl(`/lending/listings?${query}`),
           { signal: controller.signal },
         );
         if (!response.ok)

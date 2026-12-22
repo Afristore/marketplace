@@ -1387,9 +1387,12 @@ fn test_liquidate_unhealthy_position() {
     });
 
     assert_eq!(nft_token.balance(&borrower), nft_borrower_before);
-    assert!(col_token.balance(&liquidator) > 0);
-    assert!(col_token.balance(&lender) > 0);
-    assert!(col_token.balance(&fee_receiver) > 0);
+    // 105 tokens vs 106 requested (100 owed + 5 liquidator + 1 platform):
+    // the lender and liquidator are paid in full and the shortfall comes out
+    // of the platform fee (#1422).
+    assert_eq!(col_token.balance(&lender), 100_000_000);
+    assert_eq!(col_token.balance(&liquidator), 5_000_000);
+    assert_eq!(col_token.balance(&fee_receiver), 0);
 }
 
 // ─── Admin parameter update tests ────────────────────────────────────────────
@@ -3790,15 +3793,16 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
     });
 
     // Payout assertions:
-    // With prorating, all three parties receive a positive proportion of available collateral,
-    // and the total sum transferred out is exactly the 50_000_000 collateral of this position.
+    // The lender has priority over fees (#1422): the 50_000_000 of collateral
+    // does not even cover the $100 owed, so it all goes to the lender and the
+    // liquidator and platform fees are waived.
     let lender_bal = col_token.balance(&lender);
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
 
-    assert!(lender_bal > 0);
-    assert!(liq_bal > 0);
-    assert!(fee_bal > 0);
+    assert_eq!(lender_bal, 50_000_000);
+    assert_eq!(liq_bal, 0);
+    assert_eq!(fee_bal, 0);
     assert_eq!(lender_bal + liq_bal + fee_bal, 50_000_000);
     assert_eq!(col_token.balance(&borrower), 0);
     // Contract still holds exactly the 150 other tokens — completely untouched!
@@ -3806,7 +3810,7 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
 }
 
 #[test]
-fn test_liquidate_partially_underwater_position_prorates_without_exceeding_collateral() {
+fn test_liquidate_partially_underwater_position_prioritises_lender_without_exceeding_collateral() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|l| l.timestamp = 2_000);
@@ -3880,9 +3884,11 @@ fn test_liquidate_partially_underwater_position_prorates_without_exceeding_colla
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
 
-    assert!(lender_bal > 0);
-    assert!(liq_bal > 0);
-    assert!(fee_bal > 0);
+    // Lender is paid in full first, the liquidator gets the remaining
+    // 3 tokens, and the platform fee is waived (#1422).
+    assert_eq!(lender_bal, 100_000_000);
+    assert_eq!(liq_bal, 3_000_000);
+    assert_eq!(fee_bal, 0);
     assert_eq!(lender_bal + liq_bal + fee_bal, 103_000_000);
     // Other borrowers' 50 tokens remain safely in contract
     assert_eq!(col_token.balance(&contract_id), 50_000_000);
@@ -4089,4 +4095,223 @@ fn test_admin_set_oracle_non_admin_panics() {
     // Clear mocked auths so admin.require_auth() fails.
     env.set_auths(&[]);
     client.admin_set_oracle(&Address::generate(&env));
+}
+
+// ── Collateral token decimals (#1421) ────────────────────────────────────────
+
+/// Minimal token stub that only reports a configurable `decimals()` value.
+#[contract]
+pub struct MockDecimalsToken;
+
+#[contractimpl]
+impl MockDecimalsToken {
+    pub fn __constructor(env: Env, decimals: u32) {
+        env.storage()
+            .instance()
+            .set(&symbol_short!("dec"), &decimals);
+    }
+
+    pub fn decimals(env: Env) -> u32 {
+        env.storage().instance().get(&symbol_short!("dec")).unwrap()
+    }
+}
+
+fn whitelist_token_with_decimals(decimals: u32) {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+    let admin = Address::generate(&env);
+    seed_config(&env, &contract_id, &admin);
+
+    let currency = env.register(MockDecimalsToken, (decimals,));
+    client.whitelist_currency(&currency, &Symbol::new(&env, "TOKEN"));
+
+    env.as_contract(&contract_id, || {
+        assert!(crate::storage::is_currency_whitelisted(&env, &currency));
+    });
+}
+
+#[test]
+fn test_whitelist_currency_accepts_seven_decimal_token() {
+    whitelist_token_with_decimals(oracle::DECIMALS);
+}
+
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_whitelist_currency_rejects_six_decimal_token() {
+    whitelist_token_with_decimals(6);
+}
+
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_whitelist_currency_rejects_eighteen_decimal_token() {
+    whitelist_token_with_decimals(18);
+}
+
+/// A currency that reached the whitelist without the decimals check (e.g.
+/// before this fix was deployed) still cannot be borrowed against.
+#[test]
+#[should_panic(expected = "Unsupported token decimals")]
+fn test_borrow_rejects_legacy_whitelisted_non_seven_decimal_token() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 2000);
+
+    let contract_id = env.register(LendingContract, ());
+    let client = LendingContractClient::new(&env, &contract_id);
+
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let admin = Address::generate(&env);
+    let oracle_address = create_default_oracle(&env);
+    let (nft_token, _) = create_nft(&env, &admin);
+    let currency = env.register(MockDecimalsToken, (6u32,));
+
+    env.as_contract(&contract_id, || {
+        set_config(
+            &env,
+            &PlatformConfig {
+                admin: admin.clone(),
+                fee_receiver: admin.clone(),
+                platform_fee_bps: 100,
+                liquidator_fee_bps: 500,
+                min_buffer_bps: 12000,
+                max_buffer_bps: 20000,
+                min_liq_threshold_bps: 11000,
+                max_liq_threshold_bps: 15000,
+                oracle_address: oracle_address.clone(),
+                max_price_staleness_secs: 3600,
+            },
+        );
+        // Written straight to storage, bypassing `whitelist_currency`.
+        set_currency_symbol(&env, &currency, &Symbol::new(&env, "USDC"));
+        set_listing(
+            &env,
+            1,
+            &Listing {
+                id: 1,
+                lender: lender.clone(),
+                nft_contract: nft_token.address.clone(),
+                token_id: 1,
+                declared_price_usd: 100_000_000,
+                interest_schedule_bps: vec![&env, 100],
+                max_duration_days: 30,
+                min_collateral_buffer_bps: 12000,
+                liquidation_threshold_bps: 11000,
+                status: ListingStatus::Open,
+                created_at: 1000,
+            },
+        );
+    });
+
+    // 120 "units" at 6 decimals is only 12 units at the assumed 7 decimals;
+    // the call must be rejected outright rather than mispriced.
+    client.borrow(&1, &borrower, &currency, &120_000_000);
+}
+
+// ── Underwater settlement priority (#1422) ───────────────────────────────────
+
+/// Runs `settle` for the standard 30-day position (owed $110, platform fee
+/// $1.10, liquidator fee $5.50 at $1.00/token) backed by `collateral` tokens
+/// and returns (result, lender, liquidator, platform, borrower) balances.
+fn settle_underwater(
+    collateral: i128,
+    liquidation: bool,
+) -> (crate::types::SettleResult, [i128; 4]) {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 86400 * 30);
+
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let liquidator_addr = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let oracle = create_default_oracle(&env);
+    let admin = Address::generate(&env);
+
+    let (col_token, col_admin) = create_token(&env, &admin);
+    let contract_id = env.register(LendingContract, ());
+    // Extra tokens stand in for other borrowers' collateral and must stay put.
+    col_admin.mint(&contract_id, &(collateral + 1_000_000_000));
+
+    let config = make_config(&env, fee_receiver.clone(), oracle);
+    let position = make_position(
+        &env,
+        lender.clone(),
+        borrower.clone(),
+        col_token.address.clone(),
+        collateral,
+    );
+    let liquidator = if liquidation {
+        Some(liquidator_addr.clone())
+    } else {
+        None
+    };
+
+    let result = env.as_contract(&contract_id, || {
+        settle(&env, &position, liquidator, &config)
+    });
+
+    assert_eq!(col_token.balance(&contract_id), 1_000_000_000);
+    (
+        result,
+        [
+            col_token.balance(&lender),
+            col_token.balance(&liquidator_addr),
+            col_token.balance(&fee_receiver),
+            col_token.balance(&borrower),
+        ],
+    )
+}
+
+#[test]
+fn test_settle_underwater_waives_platform_fee_before_lender() {
+    // 113 tokens vs 116.6 requested: lender whole, liquidator partly paid,
+    // platform fee waived.
+    let (result, [lender, liq, platform, borrower]) = settle_underwater(113_000_000, true);
+    assert_eq!(lender, 110_000_000);
+    assert_eq!(liq, 3_000_000);
+    assert_eq!(platform, 0);
+    assert_eq!(borrower, 0);
+    assert_eq!(result.lender_payout, 110_000_000);
+    assert_eq!(result.liquidator_payout, 3_000_000);
+    assert_eq!(result.platform_payout, 0);
+    assert_eq!(result.debit_tokens, 113_000_000);
+    assert_eq!(result.borrower_rem, 0);
+}
+
+#[test]
+fn test_settle_underwater_reduces_platform_fee_first() {
+    // 116 tokens vs 116.6 requested: only the platform fee is cut (1.1 -> 0.5).
+    let (result, [lender, liq, platform, borrower]) = settle_underwater(116_000_000, true);
+    assert_eq!(lender, 110_000_000);
+    assert_eq!(liq, 5_500_000);
+    assert_eq!(platform, 500_000);
+    assert_eq!(borrower, 0);
+    assert_eq!(result.debit_tokens, 116_000_000);
+}
+
+#[test]
+fn test_settle_underwater_below_debt_pays_lender_everything() {
+    // 100 tokens cannot cover the 110 owed: every token goes to the lender.
+    let (result, [lender, liq, platform, borrower]) = settle_underwater(100_000_000, true);
+    assert_eq!(lender, 100_000_000);
+    assert_eq!(liq, 0);
+    assert_eq!(platform, 0);
+    assert_eq!(borrower, 0);
+    assert_eq!(result.lender_payout, 100_000_000);
+    assert_eq!(result.debit_tokens, 100_000_000);
+}
+
+#[test]
+fn test_settle_underwater_voluntary_return_prioritises_lender() {
+    // No liquidator: 110.5 tokens vs 111.1 requested -> lender whole,
+    // platform receives the 0.5 that is left.
+    let (_, [lender, liq, platform, borrower]) = settle_underwater(110_500_000, false);
+    assert_eq!(lender, 110_000_000);
+    assert_eq!(liq, 0);
+    assert_eq!(platform, 500_000);
+    assert_eq!(borrower, 0);
 }

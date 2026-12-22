@@ -25,7 +25,7 @@ impl NftStaking {
             panic_with_error!(&env, StakingError::AlreadyInitialized);
         }
         if reward_rate <= 0 {
-            panic_with_error!(&env, StakingError::InvalidDuration);
+            panic_with_error!(&env, StakingError::InvalidRewardRate);
         }
         if reward_rate > MAX_REWARD_RATE {
             panic_with_error!(&env, StakingError::RewardRateTooHigh);
@@ -93,6 +93,73 @@ impl NftStaking {
         get_reward_config(&env)
             .map(|c| c.rewards_per_second)
             .unwrap_or_else(|| panic_with_error!(&env, StakingError::NotInitialized))
+    }
+
+    pub fn update_reward_rate(env: Env, new_rate: i128) {
+        extend_instance_ttl(&env);
+        Self::require_admin(&env);
+        if !is_initialized(&env) {
+            panic_with_error!(&env, StakingError::NotInitialized);
+        }
+        if new_rate <= 0 {
+            panic_with_error!(&env, StakingError::InvalidDuration);
+        }
+        if new_rate > MAX_REWARD_RATE {
+            panic_with_error!(&env, StakingError::RewardRateTooHigh);
+        }
+
+        let old_rate = Self::rewards_per_second(&env);
+        let now = env.ledger().timestamp();
+        for staker in get_stakers(&env).iter() {
+            for key in get_user_stakes(&env, &staker).iter() {
+                if let Some(mut position) = load_staked_position(&env, &key) {
+                    let elapsed = now.saturating_sub(position.staked_at);
+                    position.rewards_earned +=
+                        (elapsed as i128) * old_rate * (position.amount as i128);
+                    position.staked_at = now;
+                    save_staked_position(&env, &key, &position);
+                }
+            }
+        }
+
+        set_reward_config(
+            &env,
+            &RewardConfig {
+                rewards_per_second: new_rate,
+            },
+        );
+
+        RewardRateUpdatedEvent {
+            old_rate,
+            new_rate,
+            timestamp: now,
+        }
+        .publish(&env);
+    }
+
+    pub fn withdraw_rewards(env: Env, recipient: Address, amount: i128) {
+        extend_instance_ttl(&env);
+        Self::require_admin(&env);
+        if amount <= 0 {
+            panic_with_error!(&env, StakingError::InvalidAmount);
+        }
+
+        let reward_token_addr = get_reward_token(&env)
+            .unwrap_or_else(|| panic_with_error!(&env, StakingError::NotInitialized));
+        let token_client = soroban_sdk::token::TokenClient::new(&env, &reward_token_addr);
+        let balance = token_client.balance(&env.current_contract_address());
+        if balance < amount {
+            panic_with_error!(&env, StakingError::InsufficientRewardBalance);
+        }
+
+        token_client.transfer(&env.current_contract_address(), &recipient, &amount);
+
+        RewardsWithdrawnEvent {
+            recipient,
+            amount,
+            timestamp: env.ledger().timestamp(),
+        }
+        .publish(&env);
     }
 
     fn require_admin(env: &Env) {
@@ -213,9 +280,6 @@ impl NftStaking {
         }
         user.require_auth();
         Self::require_pool_nft(&env, &token_address);
-        if amount == 0 {
-            panic_with_error!(&env, StakingError::InvalidAmount);
-        }
 
         let position_key = DataKey::StakedPosition(user.clone(), token_address.clone(), token_id);
 
@@ -343,7 +407,7 @@ impl NftStaking {
         if position.owner != user {
             panic_with_error!(&env, StakingError::Unauthorized);
         }
-        if amount == 0 || amount > position.amount {
+        if amount > position.amount {
             panic_with_error!(&env, StakingError::InvalidAmount);
         }
 

@@ -167,10 +167,14 @@ pub fn add_artist_listing_id(env: &Env, artist: &Address, listing_id: u64) {
 }
 
 pub fn get_artist_listing_ids(env: &Env, artist: &Address) -> Vec<u64> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<u64>>(&DataKey::ArtistListings(artist.clone()))
-        .unwrap_or_else(|| Vec::new(env))
+    let key = DataKey::ArtistListings(artist.clone());
+    let res = env.storage().persistent().get::<_, Vec<u64>>(&key);
+    if res.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    }
+    res.unwrap_or_else(|| Vec::new(env))
 }
 
 // ── Active listings index ────────────────────────────────────
@@ -209,10 +213,14 @@ pub fn remove_from_active_listings(env: &Env, listing_id: u64) {
 }
 
 pub fn get_active_listing_ids(env: &Env) -> Vec<u64> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<u64>>(&DataKey::ActiveListings)
-        .unwrap_or_else(|| Vec::new(env))
+    let key = DataKey::ActiveListings;
+    let res = env.storage().persistent().get::<_, Vec<u64>>(&key);
+    if res.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    }
+    res.unwrap_or_else(|| Vec::new(env))
 }
 
 pub fn add_artist_auction_id(env: &Env, artist: &Address, auction_id: u64) {
@@ -230,10 +238,14 @@ pub fn add_artist_auction_id(env: &Env, artist: &Address, auction_id: u64) {
 }
 
 pub fn get_artist_auction_ids(env: &Env, artist: &Address) -> Vec<u64> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<u64>>(&DataKey::ArtistAuctions(artist.clone()))
-        .unwrap_or_else(|| Vec::new(env))
+    let key = DataKey::ArtistAuctions(artist.clone());
+    let res = env.storage().persistent().get::<_, Vec<u64>>(&key);
+    if res.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    }
+    res.unwrap_or_else(|| Vec::new(env))
 }
 
 pub fn save_listing_offers(env: &Env, listing_id: u64, ids: &Vec<u64>) {
@@ -245,10 +257,14 @@ pub fn save_listing_offers(env: &Env, listing_id: u64, ids: &Vec<u64>) {
 }
 
 pub fn load_listing_offers(env: &Env, listing_id: u64) -> Vec<u64> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<u64>>(&DataKey::ListingOffers(listing_id))
-        .unwrap_or_else(|| Vec::new(env))
+    let key = DataKey::ListingOffers(listing_id);
+    let res = env.storage().persistent().get::<_, Vec<u64>>(&key);
+    if res.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    }
+    res.unwrap_or_else(|| Vec::new(env))
 }
 
 pub fn save_offerer_offers(env: &Env, offerer: &Address, ids: &Vec<u64>) {
@@ -260,10 +276,14 @@ pub fn save_offerer_offers(env: &Env, offerer: &Address, ids: &Vec<u64>) {
 }
 
 pub fn load_offerer_offers(env: &Env, offerer: &Address) -> Vec<u64> {
-    env.storage()
-        .persistent()
-        .get::<_, Vec<u64>>(&DataKey::OffererOffers(offerer.clone()))
-        .unwrap_or_else(|| Vec::new(env))
+    let key = DataKey::OffererOffers(offerer.clone());
+    let res = env.storage().persistent().get::<_, Vec<u64>>(&key);
+    if res.is_some() {
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, LEDGER_TTL_THRESHOLD, LEDGER_TTL_BUMP);
+    }
+    res.unwrap_or_else(|| Vec::new(env))
 }
 
 // ── Moderation & Configuration storage ────────────────────

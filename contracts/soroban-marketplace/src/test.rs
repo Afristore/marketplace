@@ -815,6 +815,29 @@ fn test_set_admin_only_once() {
 }
 
 #[test]
+fn test_admin_ttl_is_renewed_by_reads_and_admin_checks() {
+    let (env, client, admin, _, _, contract_id, _) = setup();
+    client.set_admin(&admin);
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 300_000);
+    assert_eq!(client.get_admin(), Some(admin.clone()));
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 300_000);
+    client.revoke_artist(&Address::generate(&env));
+
+    env.ledger()
+        .with_mut(|ledger| ledger.sequence_number += 200_000);
+    assert_eq!(client.get_admin(), Some(admin));
+
+    env.as_contract(&contract_id, || {
+        let admin_key = crate::storage::DataKey::Admin;
+        assert!(env.storage().persistent().has(&admin_key));
+    });
+}
+
+#[test]
 fn test_add_and_remove_token_whitelist() {
     let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
     client.set_admin(&artist);
@@ -1663,6 +1686,59 @@ fn test_outbid_refund_logic_check() {
     // buyer1 should have been refunded their 1_500_000
     let token = TokenClient::new(&env, &token_id);
     assert_eq!(token.balance(&buyer1), 100_000_000_000_i128);
+}
+
+#[test]
+fn test_auction_creator_cannot_bid_or_outbid() {
+    let (env, client, creator, buyer, token_id, contract_id, collection_id) = setup();
+    client.set_admin(&creator);
+    client.add_token_to_whitelist(&token_id);
+    let id = client.create_auction(
+        &creator,
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &1_000_000,
+        &3600,
+        &valid_recipients(&env, &creator),
+    );
+
+    let token = TokenClient::new(&env, &token_id);
+    let creator_balance = token.balance(&creator);
+    let buyer_balance = token.balance(&buyer);
+    let escrow_balance = token.balance(&contract_id);
+    let unauthorized = soroban_sdk::Error::from_contract_error(
+        crate::types::MarketplaceError::Unauthorized as u32,
+    );
+
+    let err = client
+        .try_place_bid(&creator, &id, &1_000_000)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, unauthorized);
+    let auction = client.get_auction(&id);
+    assert_eq!(auction.highest_bid, 0);
+    assert_eq!(auction.highest_bidder, None);
+    assert_eq!(token.balance(&creator), creator_balance);
+    assert_eq!(token.balance(&buyer), buyer_balance);
+    assert_eq!(token.balance(&contract_id), escrow_balance);
+
+    // A legitimate bid still succeeds, but the creator cannot outbid it or
+    // trigger a refund of its escrowed funds.
+    client.place_bid(&buyer, &id, &1_500_000);
+    let err = client
+        .try_place_bid(&creator, &id, &2_000_000)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(err, unauthorized);
+    let auction = client.get_auction(&id);
+    assert_eq!(auction.highest_bid, 1_500_000);
+    assert_eq!(auction.highest_bidder, Some(buyer.clone()));
+    assert_eq!(auction.status, crate::types::AuctionStatus::Active);
+    assert_eq!(token.balance(&creator), creator_balance);
+    assert_eq!(token.balance(&buyer), buyer_balance - 1_500_000);
+    assert_eq!(token.balance(&contract_id), escrow_balance + 1_500_000);
 }
 
 #[test]
@@ -3021,6 +3097,53 @@ fn test_create_listing_royalty_bps_too_high() {
 }
 
 #[test]
+#[should_panic(expected = "Error(Contract, #24)")]
+fn test_purchase_rejects_collection_royalty_over_10000_bps() {
+    let (env, client, artist, buyer, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let listing_id = client.create_listing(
+        &artist,
+        &100_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &valid_recipients(&env, &artist),
+    );
+    mock_nft::MockNftClient::new(&env, &collection_id)
+        .set_royalty(&Address::generate(&env), &10_001u32);
+
+    client.buy_artwork(&buyer, &listing_id);
+}
+
+#[test]
+#[should_panic(expected = "Error(Contract, #24)")]
+fn test_purchase_rejects_royalty_and_fee_exceeding_amount() {
+    let (env, client, artist, buyer, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let treasury = Address::generate(&env);
+    client.set_treasury(&artist, &treasury);
+    client.set_protocol_fee(&artist, &1000u32);
+    let listing_id = client.create_listing(
+        &artist,
+        &100_i128,
+        &symbol_short!("XLM"),
+        &token_id,
+        &collection_id,
+        &1u64,
+        &1u64,
+        &valid_recipients(&env, &artist),
+    );
+    mock_nft::MockNftClient::new(&env, &collection_id)
+        .set_royalty(&Address::generate(&env), &10_000u32);
+
+    client.buy_artwork(&buyer, &listing_id);
+}
+
+#[test]
 fn test_create_auction_royalty_bps_max_allowed() {
     let (env, client, artist, _, token_id, _contract_id, collection_id) = setup();
     client.set_admin(&artist);
@@ -3986,20 +4109,20 @@ fn test_set_protocol_fee_max_boundary_accepted() {
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2)")]
+#[should_panic(expected = "Error(Contract, #29)")]
 fn test_set_protocol_fee_just_above_max_panics() {
     let (_env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
     client.set_admin(&artist);
-    // First value past the upper bound must panic InvalidPrice
+    // First value past the upper bound must panic InvalidFee
     client.set_protocol_fee(&artist, &1001u32);
 }
 
 #[test]
-#[should_panic(expected = "Error(Contract, #2)")]
+#[should_panic(expected = "Error(Contract, #29)")]
 fn test_set_protocol_fee_u32_max_panics() {
     let (_env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
     client.set_admin(&artist);
-    // Overflow bound: the largest possible u32 must panic InvalidPrice
+    // Overflow bound: the largest possible u32 must panic InvalidFee
     client.set_protocol_fee(&artist, &u32::MAX);
 }
 
@@ -5885,4 +6008,267 @@ fn test_buy_artwork_failure_does_not_leave_listing_locked() {
         assert!(crate::storage::acquire_listing_lock(&env, listing_id));
         crate::storage::release_listing_lock(&env, listing_id);
     });
+}
+
+// ── create_auction amount / recipients validation (#1423) ────────────────
+
+fn split_of(env: &Env, percentages: &[u32]) -> soroban_sdk::Vec<Recipient> {
+    let mut recipients = soroban_sdk::Vec::new(env);
+    for pct in percentages {
+        recipients.push_back(Recipient {
+            address: Address::generate(env),
+            percentage: *pct,
+        });
+    }
+    recipients
+}
+
+fn try_create_auction_with(
+    client: &MarketplaceContractClient<'static>,
+    artist: &Address,
+    token_id: &Address,
+    collection_id: &Address,
+    amount: u64,
+    recipients: &soroban_sdk::Vec<Recipient>,
+) -> Result<u64, crate::types::MarketplaceError> {
+    use soroban_sdk::xdr::ScErrorType;
+
+    match client.try_create_auction(
+        artist,
+        token_id,
+        collection_id,
+        &1u64,
+        &amount,
+        &1_000_000,
+        &3600,
+        recipients,
+    ) {
+        Ok(Ok(id)) => Ok(id),
+        Err(Ok(e)) if e.is_type(ScErrorType::Contract) => {
+            Err(crate::types::MarketplaceError::try_from(e).unwrap())
+        }
+        other => panic!("unexpected create_auction result: {:?}", other),
+    }
+}
+
+#[test]
+fn test_create_auction_zero_amount_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        0,
+        &valid_recipients(&env, &artist),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidAmount));
+    assert_eq!(client.get_total_auctions(), 0);
+}
+
+#[test]
+fn test_create_auction_erc721_amount_greater_than_one_fails() {
+    let (env, client, artist, _, token_id, _, _) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let collection_id = env.register(mock_erc721_nonzero_token::MockErc721, ());
+    let collection = mock_erc721_nonzero_token::MockErc721Client::new(&env, &collection_id);
+    collection.mint(&artist, &1);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        2,
+        &valid_recipients(&env, &artist),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidAmount));
+}
+
+#[test]
+fn test_create_auction_erc1155_amount_greater_than_one_succeeds() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let id = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        5,
+        &valid_recipients(&env, &artist),
+    )
+    .unwrap();
+    assert_eq!(client.get_auction(&id).amount, 5);
+}
+
+#[test]
+fn test_create_auction_empty_recipients_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[]),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidSplit));
+    assert_eq!(client.get_total_auctions(), 0);
+}
+
+#[test]
+fn test_create_auction_too_many_recipients_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[20, 20, 20, 20, 20]),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::TooManyRecipients));
+}
+
+#[test]
+fn test_create_auction_split_over_100_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[80, 70]),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidSplit));
+}
+
+#[test]
+fn test_create_auction_split_under_100_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[50, 30]),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidSplit));
+}
+
+#[test]
+fn test_create_auction_split_overflow_fails() {
+    let (env, client, artist, _, token_id, _, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    // Percentages that wrap a u32 back to exactly 100 must still be rejected.
+    let res = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[u32::MAX, 101]),
+    );
+    assert_eq!(res, Err(crate::types::MarketplaceError::InvalidSplit));
+}
+
+/// A valid multi-recipient split is accepted and the winning bid is paid out
+/// in full on finalization, leaving nothing stranded in escrow.
+#[test]
+fn test_create_auction_multi_recipient_split_finalizes() {
+    let (env, client, artist, buyer, token_id, contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+
+    let recipients = split_of(&env, &[60, 40]);
+    let id = try_create_auction_with(&client, &artist, &token_id, &collection_id, 1, &recipients)
+        .unwrap();
+
+    let token = TokenClient::new(&env, &token_id);
+    let escrow_before = token.balance(&contract_id);
+
+    client.place_bid(&buyer, &id, &1_000_000);
+    env.ledger().with_mut(|l| l.timestamp += 3601);
+    client.finalize_auction(&artist, &id);
+
+    let r0 = recipients.get(0).unwrap().address;
+    let r1 = recipients.get(1).unwrap().address;
+    assert_eq!(token.balance(&r0) + token.balance(&r1), 1_000_000);
+    assert_eq!(token.balance(&contract_id), escrow_before);
+}
+
+// Regression coverage for #1403, #1404, #1405, #1411.
+// These guards exist in contract.rs; the tests pin them against regressions.
+
+#[test]
+fn creator_cannot_bid_on_own_auction() {
+    // #1411: place_bid rejects bidder == auction.creator.
+    let (env, client, artist, _buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let id = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[60, 40]),
+    )
+    .unwrap();
+
+    let result = client.try_place_bid(&artist, &id, &1_000_000);
+    assert!(result.is_err(), "creator self-bid must be rejected");
+}
+
+#[test]
+fn admin_ttl_is_extended_on_read() {
+    // #1404: get_admin extends DataKey::Admin TTL so it cannot expire.
+    let (env, client, artist, _buyer, _token_id, _contract_id, _collection_id) = setup();
+    client.set_admin(&artist);
+    env.ledger().with_mut(|l| l.sequence_number += 1_000);
+    assert_eq!(client.get_admin(), Some(artist));
+}
+
+#[test]
+fn auction_with_bids_cannot_end_early() {
+    // #1405: once a bid exists, even the creator must wait for end_time.
+    let (env, client, artist, buyer, token_id, _contract_id, collection_id) = setup();
+    client.set_admin(&artist);
+    client.add_token_to_whitelist(&token_id);
+    let id = try_create_auction_with(
+        &client,
+        &artist,
+        &token_id,
+        &collection_id,
+        1,
+        &split_of(&env, &[60, 40]),
+    )
+    .unwrap();
+    client.place_bid(&buyer, &id, &1_000_000);
+
+    let result = client.try_finalize_auction(&artist, &id);
+    assert!(result.is_err(), "auction with bids must not finalize early");
 }

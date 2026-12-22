@@ -46,6 +46,8 @@ pub enum Error {
     VoucherAlreadyUsed = 8,
     NotCreator = 9,
     InvalidSignature = 10,
+    /// royalty_bps must be ≤ 10 000 (100%).
+    InvalidRoyalty = 11,
 }
 
 // ─── Data types ───────────────────────────────────────────────────────────────
@@ -128,6 +130,9 @@ impl LazyMint721 {
         if env.storage().instance().has(&DataKey::Initialized) {
             return Err(Error::AlreadyInitialized);
         }
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
         env.storage().instance().set(&DataKey::Initialized, &true);
         env.storage().instance().set(&DataKey::Creator, &creator);
         env.storage()
@@ -164,7 +169,7 @@ impl LazyMint721 {
         buyer.require_auth();
 
         // 1. Expiry check
-        if voucher.valid_until != 0 && env.ledger().sequence() > voucher.valid_until as u32 {
+        if voucher.valid_until != 0 && (env.ledger().sequence() as u64) > voucher.valid_until {
             return Err(Error::VoucherExpired);
         }
 
@@ -410,6 +415,9 @@ impl LazyMint721 {
     pub fn update_royalty(env: Env, receiver: Address, bps: u32) -> Result<(), Error> {
         Self::extend_instance_ttl(&env);
         Self::only_creator(&env)?;
+        if bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
         env.storage()
             .instance()
             .set(&DataKey::RoyaltyReceiver, &receiver);

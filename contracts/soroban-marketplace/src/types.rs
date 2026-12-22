@@ -37,6 +37,8 @@ pub enum MarketplaceError {
     InvalidAmount = 27,
     /// Auction already has a bid, so the creator can no longer cancel it
     AuctionHasBids = 28,
+    /// Protocol fee bps greater than 1000 (10%)
+    InvalidFee = 29,
 }
 
 #[contracttype]

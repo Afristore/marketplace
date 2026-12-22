@@ -18,7 +18,17 @@ import {
   fetchAuctions,
 } from "@/lib/indexer";
 
+jest.mock("@stellar/freighter-api", () => ({
+  signMessage: jest.fn(async () => ({ signedMessage: "test-signature" })),
+}));
+
 jest.mock("axios");
+jest.mock("@/lib/freighter", () => ({
+  signWalletChallenge: jest.fn().mockResolvedValue({
+    challenge: "afristore preferences\nTimestamp: 1234567890123",
+    signature: "signed-challenge",
+  }),
+}));
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
 describe("getWalletActivity", () => {
@@ -360,6 +370,17 @@ describe("preferences and stats error handling", () => {
       await expect(
         putWalletPreferences("GWALLET", { theme: "dark" }),
       ).rejects.toThrow("Save failed");
+      expect(mockedAxios.put).toHaveBeenCalledWith(
+        expect.any(String),
+        { theme: "dark" },
+        expect.objectContaining({
+          headers: {
+            "x-wallet-challenge":
+              "afristore%20preferences%0ATimestamp%3A%201234567890123",
+            "x-wallet-signature": "signed-challenge",
+          },
+        }),
+      );
     } catch (error) {
       console.error("Test failed:", error);
       throw error;
@@ -403,6 +424,44 @@ describe("preferences and stats error handling", () => {
       console.error("Test failed:", error);
       throw error;
     }
+  });
+
+  it("normalizes the indexer's listings and staked-token response for NFT consumers", async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: {
+        ownedListings: [
+          {
+            collection: "C_COLLECTION",
+            token_id: "7",
+            title: "Listed artwork",
+            image: "https://example.test/listed.png",
+          },
+        ],
+        stakedNFTs: [
+          {
+            collection: "C_COLLECTION",
+            tokenAddress: "C_COLLECTION",
+            tokenId: "8",
+            image: "ipfs://staked-image-cid",
+          },
+        ],
+      },
+      status: 200,
+    });
+
+    await expect(getOwnedTokens("GWALLET")).resolves.toEqual([
+      {
+        collectionAddress: "C_COLLECTION",
+        tokenId: 7,
+        name: "Listed artwork",
+        image: "https://example.test/listed.png",
+      },
+      {
+        collectionAddress: "C_COLLECTION",
+        tokenId: 8,
+        image: expect.stringContaining("/ipfs/staked-image-cid"),
+      },
+    ]);
   });
 });
 

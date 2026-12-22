@@ -3,7 +3,12 @@
 import { useState } from "react";
 import { useWalletContext } from "@/context/WalletContext";
 import { useDeploySplitter } from "@/hooks/useSplitter";
-import { SplitterRecipient } from "@/lib/splitter";
+import {
+  formatBpsAsPercentage,
+  percentageToBps,
+  SPLITTER_TOTAL_BPS,
+  validateBeneficiaries,
+} from "@/lib/splitter-shares";
 import { WalletGuard } from "@/components/WalletGuard";
 import { RoyaltiesDistributor } from "@/components/RoyaltiesDistributor";
 import { useToast } from "@/components/ToastProvider";
@@ -29,31 +34,6 @@ interface Beneficiary {
 
 function createEmptyBeneficiary(nextId: number): Beneficiary {
   return { id: nextId, address: "", percentage: "" };
-}
-
-function validatePercentages(
-  beneficiaries: Beneficiary[],
-): string | null {
-  const filled = beneficiaries.filter(
-    (b) => b.address.trim() !== "" || b.percentage.trim() !== "",
-  );
-  if (filled.length === 0) return "Add at least one beneficiary.";
-
-  for (const b of filled) {
-    if (!b.address.trim()) return "All beneficiaries must have an address.";
-    const pct = parseFloat(b.percentage);
-    if (isNaN(pct) || pct < 0 || pct > 100) {
-      return "Each percentage must be between 0 and 100.";
-    }
-  }
-
-  const total = filled.reduce((sum, b) => sum + parseFloat(b.percentage || "0"), 0);
-  const rounded = Math.round(total * 100) / 100;
-  if (rounded !== 100) {
-    return `Total percentages must equal exactly 100% (currently ${rounded}%).`;
-  }
-
-  return null;
 }
 
 export default function SplitterPage() {
@@ -101,24 +81,19 @@ export default function SplitterPage() {
   };
 
   const handleSubmit = async () => {
-    const err = validatePercentages(beneficiaries);
-    if (err) {
-      setValidationError(err);
+    // Validation returns the exact basis-point shares that are deployed, so
+    // what was checked is what is sent (no second parse that could truncate).
+    const result = validateBeneficiaries(beneficiaries);
+    if (!result.ok) {
+      setValidationError(result.error);
       return;
     }
 
     setValidationError(null);
     setDeployError(null);
 
-    const recipients: SplitterRecipient[] = beneficiaries
-      .filter((b) => b.address.trim() !== "" || b.percentage.trim() !== "")
-      .map((b) => ({
-        address: b.address.trim(),
-        percentage: parseInt(b.percentage.trim(), 10),
-      }));
-
     try {
-      const address = await deploy(recipients);
+      const address = await deploy(result.recipients);
       if (address) {
         setDeployedAddress(address);
       }
@@ -134,9 +109,11 @@ export default function SplitterPage() {
     }
   };
 
-  const total = beneficiaries
-    .filter((b) => b.address.trim() || b.percentage.trim())
-    .reduce((sum, b) => sum + (parseFloat(b.percentage) || 0), 0);
+  // Running total in basis points, from the entries that parse.
+  const totalBps = beneficiaries.reduce(
+    (sum, b) => sum + (percentageToBps(b.percentage) ?? 0),
+    0,
+  );
 
   const copyAddress = async () => {
     if (!deployedAddress) return;
@@ -259,7 +236,7 @@ export default function SplitterPage() {
                         Beneficiaries
                       </h2>
                       <p className="text-white/40 text-xs">
-                        Add addresses and percentages — must total 100%
+                        Add addresses and percentages (up to 2 decimals) — must total 100%
                       </p>
                     </div>
                   </div>
@@ -288,6 +265,7 @@ export default function SplitterPage() {
                           onChange={(e) =>
                             updateBeneficiary(b.id, "address", e.target.value)
                           }
+                          aria-label="Beneficiary address"
                           placeholder="GABC…"
                           className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-sm font-mono text-white placeholder:text-white/20 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-400/30 transition-colors"
                         />
@@ -307,9 +285,11 @@ export default function SplitterPage() {
                                 e.target.value,
                               )
                             }
-                            min="0"
+                            min="0.01"
                             max="100"
-                            step="1"
+                            step="0.01"
+                            inputMode="decimal"
+                            aria-label="Share percentage"
                             placeholder="0"
                             className="w-full bg-white/5 border border-white/10 rounded-lg px-4 py-2.5 text-sm font-mono text-white placeholder:text-white/20 focus:outline-none focus:border-brand-400 focus:ring-1 focus:ring-brand-400/30 transition-colors pr-8"
                           />
@@ -337,14 +317,14 @@ export default function SplitterPage() {
                   <span
                     className={clsx(
                       "text-lg font-display font-black",
-                      total === 100
+                      totalBps === SPLITTER_TOTAL_BPS
                         ? "text-mint-400"
-                        : total > 100
+                        : totalBps > SPLITTER_TOTAL_BPS
                           ? "text-terracotta-400"
                           : "text-white/40",
                     )}
                   >
-                    {total.toFixed(0)}%
+                    {formatBpsAsPercentage(totalBps)}%
                   </span>
                 </div>
               </div>

@@ -95,6 +95,53 @@ fn initialize_stores_configuration() {
 }
 
 #[test]
+fn admin_returns_not_initialized_then_configured_address() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(Launchpad, ());
+    let client = LaunchpadClient::new(&env, &id);
+
+    assert_eq!(client.try_admin(), Err(Ok(Error::NotInitialized)));
+
+    let admin = Address::generate(&env);
+    let receiver = Address::generate(&env);
+    let token = Address::generate(&env);
+    client.initialize(&admin, &receiver, &0, &token);
+    assert_eq!(client.admin(), admin);
+}
+
+#[test]
+fn collection_pagination_saturates_at_u64_max() {
+    let env = Env::default();
+    let id = env.register(Launchpad, ());
+    let client = LaunchpadClient::new(&env, &id);
+    let creator = Address::generate(&env);
+    let first = Address::generate(&env);
+    let second = Address::generate(&env);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(&env, &creator, &first, CollectionKind::Normal721);
+        crate::storage::record_collection(&env, &creator, &second, CollectionKind::Normal1155);
+
+        // The storage helper uses u64 even though the public ABI accepts u32.
+        let page = crate::storage::collections_paginated(&env, 1, u64::MAX);
+        assert_eq!(page.len(), 1);
+        assert_eq!(page.get(0).unwrap().address, second);
+        assert!(crate::storage::collections_paginated(&env, u64::MAX, 1).is_empty());
+        assert!(crate::storage::collections_paginated(&env, 1, 0).is_empty());
+    });
+
+    let page = client.get_collections(&1, &u32::MAX);
+    assert_eq!(page.len(), 1);
+    assert_eq!(page.get(0).unwrap().address, second);
+    assert!(client.get_collections(&u32::MAX, &u32::MAX).is_empty());
+    assert_eq!(
+        client.get_collections(&0, &1).get(0).unwrap().address,
+        first
+    );
+}
+
+#[test]
 fn initialize_can_only_be_called_once() {
     let env = Env::default();
     env.mock_all_auths();
@@ -903,6 +950,68 @@ fn deploy_lazy_1155_empty_name_no_state_change() {
     assert_eq!(client.collection_count(), 0u64);
     assert!(client.all_collections().is_empty());
     assert!(client.collections_by_creator(&creator).is_empty());
+}
+
+#[test]
+fn deploy_rejects_royalty_over_10000_before_fee_collection() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = LaunchpadClient::new(&env, &env.register(Launchpad, ()));
+    let admin = Address::generate(&env);
+    let creator = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let fee_token = Address::generate(&env);
+    client.initialize(&admin, &fee_receiver, &1u32, &fee_token);
+
+    let royalty_receiver = Address::generate(&env);
+    let salt = BytesN::from_array(&env, &[0xA1u8; 32]);
+    assert_eq!(
+        client.try_deploy_normal_721(
+            &creator,
+            &String::from_str(&env, "Invalid Royalty"),
+            &String::from_str(&env, "BAD"),
+            &1u64,
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_normal_1155(
+            &creator,
+            &String::from_str(&env, "Invalid Royalty"),
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_lazy_721(
+            &creator,
+            &BytesN::from_array(&env, &[0xA2u8; 32]),
+            &String::from_str(&env, "Invalid Royalty"),
+            &String::from_str(&env, "BAD"),
+            &1u64,
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(
+        client.try_deploy_lazy_1155(
+            &creator,
+            &BytesN::from_array(&env, &[0xA3u8; 32]),
+            &String::from_str(&env, "Invalid Royalty"),
+            &10_001u32,
+            &royalty_receiver,
+            &salt,
+        ),
+        Err(Ok(Error::InvalidRoyalty))
+    );
+    assert_eq!(client.collection_count(), 0);
 }
 
 // ── Empty symbol validation tests (ERC-721 only) ────────────────
@@ -2366,6 +2475,42 @@ fn has_splitter_event_topic(events: &soroban_sdk::testutils::ContractEvents, sym
 }
 
 #[test]
+fn launchpad_admin_mutations_emit_events() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = LaunchpadClient::new(&env, &env.register(Launchpad, ()));
+    let admin = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let fee_token = Address::generate(&env);
+    client.initialize(&admin, &fee_receiver, &0u32, &fee_token);
+
+    client.set_wasm_hashes(
+        &BytesN::from_array(&env, &[0x60u8; 32]),
+        &BytesN::from_array(&env, &[0x61u8; 32]),
+        &BytesN::from_array(&env, &[0x62u8; 32]),
+        &BytesN::from_array(&env, &[0x63u8; 32]),
+    );
+    assert!(has_splitter_event_topic(&env.events().all(), "wasm_set"));
+
+    client.set_staking_wasm_hash(&BytesN::from_array(&env, &[0x64u8; 32]));
+    assert!(has_splitter_event_topic(&env.events().all(), "stk_wasm"));
+    client.set_royalty_splitter_wasm_hash(&BytesN::from_array(&env, &[0x65u8; 32]));
+    assert!(has_splitter_event_topic(&env.events().all(), "roy_wasm"));
+    client.update_platform_fee(&fee_receiver, &100u32);
+    assert!(has_splitter_event_topic(&env.events().all(), "fee_set"));
+
+    let currency = Address::generate(&env);
+    client.add_approved_currency(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "currency"));
+    client.set_platform_fee_token(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "fee_tok"));
+    client.remove_approved_currency(&currency);
+    assert!(has_splitter_event_topic(&env.events().all(), "currency"));
+    client.transfer_admin(&Address::generate(&env));
+    assert!(has_splitter_event_topic(&env.events().all(), "admin_xf"));
+}
+
+#[test]
 fn deploy_splitter_emits_deploy_event_with_split_tag() {
     let env = Env::default();
     env.ledger().with_mut(|li| li.sequence_number = 1);
@@ -2433,4 +2578,69 @@ fn deploy_splitter_salt_isolates_addresses_across_creators_and_salts() {
         duplicate.is_err(),
         "a repeated creator and salt must be rejected"
     );
+}
+
+// ── Collection index TTL (#1431) ─────────────────────────────────────
+
+/// `record_collection` must extend the TTL of the global `CollectionCount`
+/// and the per-creator `CreatorCollectionCount` counters, not only the
+/// indexed records. If a counter were left on the minimum TTL it could be
+/// archived while the records survive, and the next deployment would read
+/// the count as `0` and overwrite `CollectionByIndex(0)`.
+#[test]
+fn record_collection_extends_ttl_on_collection_counters() {
+    use crate::types::DataKey;
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let env = Env::default();
+    let id = env.register(Launchpad, ());
+    let creator = Address::generate(&env);
+    let collection_a = Address::generate(&env);
+    let collection_b = Address::generate(&env);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(&env, &creator, &collection_a, CollectionKind::Normal721);
+
+        let persistent = env.storage().persistent();
+        let record_ttl = persistent.get_ttl(&DataKey::CollectionByIndex(0));
+        let min_ttl = env.ledger().get().min_persistent_entry_ttl;
+        assert!(
+            record_ttl > min_ttl,
+            "records must be bumped past the minimum TTL"
+        );
+
+        assert_eq!(persistent.get_ttl(&DataKey::CollectionCount), record_ttl);
+        assert_eq!(
+            persistent.get_ttl(&DataKey::CreatorCollectionCount(creator.clone())),
+            persistent.get_ttl(&DataKey::CreatorCollectionByIndex(creator.clone(), 0))
+        );
+    });
+
+    // Well past the minimum TTL, but inside the bumped TTL: the counters must
+    // still be live so the second collection lands at index 1, not index 0.
+    jump_ledger(&env, env.ledger().get().min_persistent_entry_ttl + 1);
+
+    env.as_contract(&id, || {
+        crate::storage::record_collection(
+            &env,
+            &creator,
+            &collection_b,
+            CollectionKind::Normal1155,
+        );
+
+        assert_eq!(crate::storage::collection_count(&env), 2);
+        assert_eq!(crate::storage::creator_collection_count(&env, &creator), 2);
+        assert_eq!(
+            crate::storage::collection_by_index(&env, 0)
+                .unwrap()
+                .address,
+            collection_a
+        );
+        assert_eq!(
+            crate::storage::collection_by_index(&env, 1)
+                .unwrap()
+                .address,
+            collection_b
+        );
+    });
 }
