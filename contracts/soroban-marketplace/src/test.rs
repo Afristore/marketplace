@@ -1224,7 +1224,6 @@ fn test_create_auction_duration_at_max_boundary_succeeds() {
     );
 }
 
-
 #[test]
 #[should_panic(expected = "Error(Contract, #7)")]
 fn test_create_auction_invalid_split_fails() {
