@@ -585,7 +585,7 @@ function StakingPageContent() {
           </div>
         )}
 
-        {!poolAddress && activeCollection && !isLoadingPool && (
+        {!poolAddress && activeCollection && !isLoadingPool && !error && (
           <div className="glass-card rounded-2xl p-6 border border-white/5 text-center">
             <p className="text-white/60 text-sm">
               No staking pool deployed for this collection.{" "}
