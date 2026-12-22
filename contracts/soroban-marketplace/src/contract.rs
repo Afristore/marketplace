@@ -48,11 +48,24 @@ impl MarketplaceContract {
         }
         admin.require_auth();
         env.storage().persistent().set(&key, &admin);
+        env.storage().persistent().extend_ttl(
+            &key,
+            crate::storage::LEDGER_TTL_THRESHOLD,
+            crate::storage::LEDGER_TTL_BUMP,
+        );
     }
 
     pub fn get_admin(env: Env) -> Option<Address> {
         let key = crate::storage::DataKey::Admin;
-        env.storage().persistent().get::<_, Address>(&key)
+        let admin = env.storage().persistent().get::<_, Address>(&key);
+        if admin.is_some() {
+            env.storage().persistent().extend_ttl(
+                &key,
+                crate::storage::LEDGER_TTL_THRESHOLD,
+                crate::storage::LEDGER_TTL_BUMP,
+            );
+        }
+        admin
     }
 
     /// Step 1 of a 2-step admin transfer: the current admin proposes a successor.
@@ -117,7 +130,7 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
         if bps > 1000 {
-            panic_with_error!(&env, MarketplaceError::InvalidPrice);
+            panic_with_error!(&env, MarketplaceError::InvalidFee);
         }
         crate::storage::set_protocol_fee_bps_storage(&env, bps);
     }
@@ -160,17 +173,13 @@ impl MarketplaceContract {
     pub fn revoke_artist(env: Env, artist: Address) {
         Self::require_admin(&env);
         set_artist_revocation_storage(&env, &artist);
-        #[allow(deprecated)]
-        env.events()
-            .publish((crate::events::ARTIST_REVOKED,), artist);
+        crate::events::ArtistRevokedEvent { artist }.publish(&env);
     }
 
     pub fn reinstate_artist(env: Env, artist: Address) {
         Self::require_admin(&env);
         remove_artist_revocation_storage(&env, &artist);
-        #[allow(deprecated)]
-        env.events()
-            .publish((crate::events::ARTIST_REINSTATED,), artist);
+        crate::events::ArtistReinstatedEvent { artist }.publish(&env);
     }
 
     pub fn is_artist_revoked(env: Env, artist: Address) -> bool {
@@ -258,30 +267,7 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::InvalidPrice);
         }
 
-        if amount == 0 {
-            panic_with_error!(&env, MarketplaceError::InvalidAmount);
-        }
-        if amount != 1 && Self::is_erc721_collection(&env, &collection, token_id) {
-            panic_with_error!(&env, MarketplaceError::InvalidAmount);
-        }
-
-        let recipients_len = recipients.len();
-        // Empty recipient arrays are an invalid split configuration; reject with InvalidSplit.
-        if recipients_len == 0 {
-            panic_with_error!(&env, MarketplaceError::InvalidSplit);
-        }
-        if recipients_len > 4 {
-            panic_with_error!(&env, MarketplaceError::TooManyRecipients);
-        }
-
-        let mut total_percentage = 0;
-        for i in 0..recipients_len {
-            total_percentage += recipients.get(i).unwrap().percentage;
-        }
-
-        if total_percentage != 100 {
-            panic_with_error!(&env, MarketplaceError::InvalidSplit);
-        }
+        Self::validate_amount_and_recipients(&env, &collection, token_id, amount, &recipients);
 
         if !Self::is_token_whitelisted(&env, &token) {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
@@ -566,6 +552,10 @@ impl MarketplaceContract {
         if reserve_price <= 0 {
             panic_with_error!(&env, MarketplaceError::InvalidPrice);
         }
+        // Same amount / split rules as `create_listing`: an empty or
+        // over-allocated split would otherwise lock the winning bid in
+        // `finalize_auction`.
+        Self::validate_amount_and_recipients(&env, &collection, token_id, amount, &recipients);
         if !Self::is_token_whitelisted(&env, &token) {
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
@@ -623,6 +613,11 @@ impl MarketplaceContract {
         }
         if env.ledger().timestamp() >= auction.end_time {
             panic_with_error!(&env, MarketplaceError::AuctionExpired);
+        }
+
+        // The creator must not inflate bids on their own auction.
+        if bidder == auction.creator {
+            panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
 
         // Enforce minimum bid increment to prevent griefing.
@@ -689,8 +684,11 @@ impl MarketplaceContract {
             panic_with_error!(&env, MarketplaceError::AuctionAlreadyFinalized);
         }
 
-        // Time check
-        if env.ledger().timestamp() < auction.end_time && caller != auction.creator {
+        // Time check: once a bid exists, nobody (including the creator) may
+        // finalize before end_time. With no bids, only the creator may end early.
+        if env.ledger().timestamp() < auction.end_time
+            && (auction.highest_bidder.is_some() || caller != auction.creator)
+        {
             release_auction_lock(&env, auction_id);
             panic_with_error!(&env, MarketplaceError::Unauthorized);
         }
@@ -1056,6 +1054,11 @@ impl MarketplaceContract {
             .persistent()
             .get::<_, Address>(&key)
             .expect("admin not set");
+        env.storage().persistent().extend_ttl(
+            &key,
+            crate::storage::LEDGER_TTL_THRESHOLD,
+            crate::storage::LEDGER_TTL_BUMP,
+        );
         admin.require_auth();
     }
 
@@ -1105,14 +1108,40 @@ impl MarketplaceContract {
         let royalty_receiver = royalty_info.0;
         let royalty_bps = royalty_info.1;
 
-        if royalty_bps > 0 && royalty_receiver != seller.clone() {
-            let royalty = amount * royalty_bps as i128 / 10_000;
+        if royalty_bps > 10_000 {
+            panic_with_error!(env, MarketplaceError::InvalidRoyalty);
+        }
+
+        let royalty = if royalty_bps > 0 && royalty_receiver != seller.clone() {
+            amount * royalty_bps as i128 / 10_000
+        } else {
+            0
+        };
+        let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
+        let treasury = crate::storage::get_treasury_storage(env);
+        let fee = if treasury.is_some() {
+            amount * fee_bps as i128 / 10_000
+        } else {
+            0
+        };
+
+        if royalty
+            .checked_add(fee)
+            .map_or(true, |deductions| deductions > amount)
+        {
+            panic_with_error!(env, MarketplaceError::InvalidRoyalty);
+        }
+
+        if royalty > 0 {
             token.transfer(&env.current_contract_address(), &royalty_receiver, &royalty);
             payout -= royalty;
+            #[allow(deprecated)]
+            env.events().publish(
+                (crate::events::ROYALTY_PAID,),
+                (royalty_receiver.clone(), royalty),
+            );
         }
-        let fee_bps = crate::storage::get_protocol_fee_bps_storage(env).unwrap_or(0);
-        if let Some(t) = crate::storage::get_treasury_storage(env) {
-            let fee = amount * fee_bps as i128 / 10_000;
+        if let Some(t) = treasury {
             token.transfer(&env.current_contract_address(), &t, &fee);
             payout -= fee;
         }
@@ -1130,6 +1159,46 @@ impl MarketplaceContract {
             if amt > 0 {
                 token.transfer(&env.current_contract_address(), &r.address, &amt);
             }
+        }
+    }
+
+    /// Shared sale-parameter validation for `create_listing` and
+    /// `create_auction`:
+    /// - `amount` must be non-zero, and exactly `1` for an ERC-721 collection;
+    /// - `recipients` must hold between 1 and 4 entries whose percentages sum
+    ///   to exactly 100.
+    fn validate_amount_and_recipients(
+        env: &Env,
+        collection: &Address,
+        token_id: u64,
+        amount: u64,
+        recipients: &Vec<Recipient>,
+    ) {
+        if amount == 0 {
+            panic_with_error!(env, MarketplaceError::InvalidAmount);
+        }
+        if amount != 1 && Self::is_erc721_collection(env, collection, token_id) {
+            panic_with_error!(env, MarketplaceError::InvalidAmount);
+        }
+
+        let recipients_len = recipients.len();
+        // Empty recipient arrays are an invalid split configuration; reject with InvalidSplit.
+        if recipients_len == 0 {
+            panic_with_error!(env, MarketplaceError::InvalidSplit);
+        }
+        if recipients_len > 4 {
+            panic_with_error!(env, MarketplaceError::TooManyRecipients);
+        }
+
+        let mut total_percentage: u32 = 0;
+        for recipient in recipients.iter() {
+            total_percentage = total_percentage
+                .checked_add(recipient.percentage)
+                .unwrap_or_else(|| panic_with_error!(env, MarketplaceError::InvalidSplit));
+        }
+
+        if total_percentage != 100 {
+            panic_with_error!(env, MarketplaceError::InvalidSplit);
         }
     }
 

@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import {
   deployRoyaltySplitter,
   getSplitterRecipients,
   getPendingBalance,
   distributeRoyalties,
-  SplitterRecipient,
+  type PendingBalance,
+  type SplitterRecipient,
 } from "@/lib/splitter";
 
 export function useDeploySplitter(creatorPublicKey: string | null) {
@@ -75,9 +76,16 @@ export function usePendingBalance(
   contractId: string | null,
   publicKey: string | null,
 ) {
-  const [balance, setBalance] = useState<number | null>(null);
+  const [balance, setBalance] = useState<PendingBalance | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // A balance belongs to one splitter: drop it when the address changes so it
+  // is never shown, or distributed, against a different contract.
+  useEffect(() => {
+    setBalance(null);
+    setError(null);
+  }, [contractId]);
 
   const refresh = useCallback(async () => {
     if (!contractId) return;
@@ -103,7 +111,7 @@ export function useDistributeRoyalties(userPublicKey: string | null) {
   const [error, setError] = useState<string | null>(null);
 
   const distribute = useCallback(
-    async (contractId: string): Promise<boolean> => {
+    async (contractId: string, tokenAddress?: string): Promise<boolean> => {
       if (!userPublicKey) {
         setError("Wallet not connected");
         return false;
@@ -113,7 +121,7 @@ export function useDistributeRoyalties(userPublicKey: string | null) {
       setError(null);
 
       try {
-        await distributeRoyalties(userPublicKey, contractId);
+        await distributeRoyalties(userPublicKey, contractId, tokenAddress);
         return true;
       } catch (err: unknown) {
         const message =

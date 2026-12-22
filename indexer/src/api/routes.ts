@@ -1,5 +1,7 @@
 import { Router, Request, Response } from 'express';
 import axios from 'axios';
+import { z } from 'zod';
+import { Keypair, StrKey } from '@stellar/stellar-sdk';
 import prisma from '../db.js';
 import redis from '../redis.js';
 import { cacheMiddleware } from './cache-middleware.js';
@@ -131,6 +133,77 @@ export function parseListPage(query: { limit?: unknown; offset?: unknown }): { t
     return { take, skip };
 }
 
+const CHALLENGE_MAX_AGE_MS = 5 * 60 * 1000;
+
+export function isValidStellarPublicKey(address: string): boolean {
+    return typeof address === 'string' && StrKey.isValidEd25519PublicKey(address);
+}
+
+/**
+ * SEP-10-style signed challenge: client sends `x-wallet-challenge` (must bind
+ * the path address and a recent timestamp) and `x-wallet-signature` (base64
+ * ed25519 signature over the challenge by that address).
+ */
+function verifyWalletChallenge(
+    address: string,
+    challenge: string | undefined,
+    signature: string | undefined,
+): { ok: true } | { ok: false; status: number; error: string } {
+    if (!challenge || !signature) {
+        return { ok: false, status: 401, error: 'Missing signed wallet challenge' };
+    }
+    let decodedChallenge: string;
+    try {
+        decodedChallenge = decodeURIComponent(challenge);
+    } catch {
+        return { ok: false, status: 401, error: 'Invalid signed wallet challenge' };
+    }
+    if (!isValidStellarPublicKey(address)) {
+        return { ok: false, status: 400, error: 'Invalid Stellar public key' };
+    }
+    if (!decodedChallenge.includes(address)) {
+        return { ok: false, status: 401, error: 'Challenge does not match address' };
+    }
+    const tsMatch = decodedChallenge.match(/(?:^|[^\d])(\d{13})(?:[^\d]|$)/);
+    if (!tsMatch) {
+        return { ok: false, status: 401, error: 'Challenge timestamp missing' };
+    }
+    const ts = Number(tsMatch[1]);
+    if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > CHALLENGE_MAX_AGE_MS) {
+        return { ok: false, status: 401, error: 'Challenge expired' };
+    }
+    try {
+        const keypair = Keypair.fromPublicKey(address);
+        const msg = Buffer.from(decodedChallenge, 'utf8');
+        const sig = Buffer.from(signature, 'base64');
+        if (sig.length !== 64 || !keypair.verify(msg, sig)) {
+            return { ok: false, status: 401, error: 'Challenge signature mismatch' };
+        }
+    } catch {
+        return { ok: false, status: 401, error: 'Challenge signature mismatch' };
+    }
+    return { ok: true };
+}
+
+const preferencesBodySchema = z
+    .object({
+        theme: z.enum(['light', 'dark', 'system']).optional(),
+        currency: z.enum(['XLM', 'USDC', 'EUR', 'NGN']).optional(),
+        // Strict boolean — rejects Boolean("false") style coercion.
+        priceAlerts: z.boolean().optional(),
+        language: z.string().min(2).max(16).optional(),
+    })
+    .strict();
+
+function zodFieldErrors(error: z.ZodError): Record<string, string> {
+    const fields: Record<string, string> = {};
+    for (const issue of error.issues) {
+        const key = issue.path.join('.') || '_';
+        if (!fields[key]) fields[key] = issue.message;
+    }
+    return fields;
+}
+
 async function getCached<T>(key: string, ttl: number, fetcher: () => Promise<T>): Promise<T> {
     try {
         const cached = await redis.get(key);
@@ -191,6 +264,21 @@ const LISTINGS_SORT_ORDER_BY = new Map<string, any>([
     ['price_desc', { price: 'desc' }],
 ]);
 
+function parseNonNegativeDecimalParam(
+    value: unknown,
+    name: string,
+): { ok: true; value?: string } | { ok: false; error: string } {
+    if (value === undefined) return { ok: true };
+    if (typeof value !== 'string' || value.trim() === '') {
+        return { ok: false, error: `${name} must be a non-negative decimal string` };
+    }
+    const normalized = value.trim();
+    if (!/^\d+(\.\d+)?$/.test(normalized)) {
+        return { ok: false, error: `${name} must be a non-negative decimal string` };
+    }
+    return { ok: true, value: normalized };
+}
+
 // GET /listings?artist=&owner=&status=&category=&minPrice=&maxPrice=&search=&sort=&limit=&offset=
 router.get('/listings', async (req: Request, res: Response) => {
     const { artist, owner, status, category, limit, offset, minPrice, maxPrice, search, sort } = req.query;
@@ -201,16 +289,25 @@ router.get('/listings', async (req: Request, res: Response) => {
             });
         }
 
+        const minPriceResult = parseNonNegativeDecimalParam(minPrice, 'minPrice');
+        if (!minPriceResult.ok) {
+            return res.status(400).json({ error: minPriceResult.error });
+        }
+        const maxPriceResult = parseNonNegativeDecimalParam(maxPrice, 'maxPrice');
+        if (!maxPriceResult.ok) {
+            return res.status(400).json({ error: maxPriceResult.error });
+        }
+
         const where: any = {};
         if (artist) where.artist = artist as string;
         if (owner) where.owner = owner as string;
         if (status) where.status = status as string;
         if (category) where.category = category as string;
 
-        if (minPrice || maxPrice) {
+        if (minPriceResult.value !== undefined || maxPriceResult.value !== undefined) {
             where.price = {};
-            if (minPrice) where.price.gte = minPrice as string;
-            if (maxPrice) where.price.lte = maxPrice as string;
+            if (minPriceResult.value !== undefined) where.price.gte = minPriceResult.value;
+            if (maxPriceResult.value !== undefined) where.price.lte = maxPriceResult.value;
         }
 
         // Search against artwork title/description, artist display name,
@@ -314,7 +411,7 @@ router.get('/auctions', async (req: Request, res: Response) => {
             prisma.auction.count({ where }),
         ]);
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch auctions' });
@@ -355,11 +452,7 @@ router.get('/offers', async (req: Request, res: Response) => {
         if (offerer) where.offerer = offerer as string;
         if (status) where.status = status as string;
 
-        const take = Number(limit) > 0 ? Math.min(Number(limit), 1000) : 50;
-        const rawOffset = Number(offset || 0);
-        const skip = Number.isFinite(rawOffset) && rawOffset > 0
-            ? Math.min(rawOffset, 10_000)
-            : undefined;
+        const { take, skip } = parseListPage({ limit, offset });
 
         let ownerListings: any[] | null = null;
         if (owner) {
@@ -373,7 +466,7 @@ router.get('/offers', async (req: Request, res: Response) => {
                 },
             });
             if (ownerListings.length === 0) {
-                return res.json({ offers: [], total: 0 });
+                return res.json({ items: [], total: 0 });
             }
             where.listingId = { in: ownerListings.map((l) => l.listingId) };
         }
@@ -408,7 +501,7 @@ router.get('/offers', async (req: Request, res: Response) => {
             listing: listingsById.get(o.listingId.toString()) ?? null,
         }));
 
-        res.json({ offers: serialize(enriched), total });
+        res.json({ items: serialize(enriched), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch offers' });
@@ -453,7 +546,7 @@ router.get('/collections', cacheMiddleware(60), async (req: Request, res: Respon
         );
         const total = await prisma.collection.count({ where });
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch collections' });
@@ -476,7 +569,7 @@ router.get('/creators/:address/collections', async (req: Request, res: Response)
             prisma.collection.count({ where }),
         ]);
         res.setHeader('X-Total-Count', String(total));
-        res.json(serialize(results));
+        res.json({ items: serialize(results), total });
     } catch (err) {
         console.error('Error details:', err);
         res.status(500).json({ error: 'Failed to fetch creator collections' });
@@ -499,7 +592,7 @@ router.get('/wallets/:address/staked', async (req: Request, res: Response) => {
       prisma.stakedNFT.count({ where }),
     ]);
     res.setHeader('X-Total-Count', String(total));
-    res.json(serialize(staked));
+    res.json({ items: serialize(staked), total });
   } catch (err) {
     console.error('Error details:', err);
     res.status(500).json({ error: 'Failed to fetch staked NFTs' });
@@ -535,40 +628,29 @@ router.get('/wallets/:address/activity', strictRateLimiter, async (req: Request,
 router.get('/wallets/:address/royalty-stats', strictRateLimiter, async (req: Request, res: Response) => {
     const { address } = req.params;
     try {
-        const sold = await prisma.listing.findMany({
-            where: {
-                status: 'Sold',
-                NOT: { artist: address as string },
-            },
-            select: {
-                listingId: true,
-                price: true,
-                recipients: true,
-                updatedAtLedger: true,
-            },
-        });
-
-        let totalEarned = 0;
-        let payoutCount = 0;
-        let lastPayout = 0;
-
-        for (const row of sold) {
-            const recipients = (row.recipients as Array<{ address: string, percentage: number }>) || [];
-            const recipient = recipients.find(r => r.address === address);
-            if (recipient) {
-                payoutCount++;
-                const p = Number(row.price);
-                totalEarned += (p * recipient.percentage) / 10000;
-                if (row.updatedAtLedger > lastPayout) {
-                    lastPayout = row.updatedAtLedger;
-                }
-            }
-        }
+        const royaltyRows = await prisma.$queryRaw<Array<{ totalEarned: string; payoutCount: bigint; listingIds: bigint[] }>>`
+                SELECT COALESCE(SUM(l.price * (r->>'percentage')::numeric / 10000), 0)::text AS "totalEarned",
+                       COUNT(*)::bigint AS "payoutCount",
+                       COALESCE(array_agg(DISTINCT l."listingId"), ARRAY[]::bigint[]) AS "listingIds"
+                FROM "Listing" l
+                CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.recipients, '[]'::jsonb)) r
+                WHERE l.status = 'Sold' AND l.artist <> ${address}
+                  AND r->>'address' = ${address}
+            `;
+        const payoutEvent = royaltyRows[0]?.listingIds.length
+            ? await prisma.marketplaceEvent.findFirst({
+                where: { eventType: 'ARTWORK_SOLD', listingId: { in: royaltyRows[0].listingIds } },
+                orderBy: { ledgerTimestamp: 'desc' },
+                select: { ledgerTimestamp: true },
+            })
+            : null;
+        const totalEarned = Number(royaltyRows[0]?.totalEarned ?? 0);
+        const payoutCount = Number(royaltyRows[0]?.payoutCount ?? 0);
 
         res.json({
             totalEarned: totalEarned.toFixed(7),
             payoutCount,
-            lastPayout: lastPayout > 0 ? lastPayout * 1000 : 0,
+            lastPayout: payoutEvent?.ledgerTimestamp.getTime() ?? 0,
         });
     } catch (err) {
         console.error('Error details:', err);
@@ -632,6 +714,13 @@ router.get('/stats', async (req: Request, res: Response) => {
         if (hasTimeFilter) salesFilter.ledgerTimestamp = eventTimeFilter;
 
         // Run all aggregate reads atomically so stats cannot mix pre/post-write snapshots.
+        const eventListingFilter: any = hasTimeFilter ? {
+            listingId: { in: await prisma.marketplaceEvent.findMany({
+                where: { eventType: 'LISTING_CREATED', ledgerTimestamp: eventTimeFilter },
+                select: { listingId: true },
+                distinct: ['listingId'],
+            }).then(rows => rows.map(row => row.listingId).filter((id): id is bigint => id !== null)) },
+        } : {};
         const [
             totalListings,
             activeListings,
@@ -640,23 +729,21 @@ router.get('/stats', async (req: Request, res: Response) => {
             totalEvents,
             totalSales,
         ] = await prisma.$transaction([
-            prisma.listing.count(),
-            prisma.listing.count({ where: { status: 'Active' } }),
+            prisma.listing.count({ where: eventListingFilter }),
+            prisma.listing.count({ where: { ...eventListingFilter, status: 'Active' } }),
             prisma.listing.aggregate({
                 _sum: { price: true },
-                where: { status: 'Sold' },
+                where: { status: 'Sold', ...(hasTimeFilter ? { listingId: { in: (await prisma.marketplaceEvent.findMany({ where: salesFilter, select: { listingId: true }, distinct: ['listingId'] })).map(row => row.listingId).filter((id): id is bigint => id !== null) } } : {}) },
             }),
-            prisma.marketplaceEvent.findMany({
-                where: userFilter,
-                select: { actor: true },
-                distinct: ['actor'],
-            }),
+            hasTimeFilter
+                ? prisma.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(DISTINCT actor)::bigint AS count FROM "MarketplaceEvent" WHERE "ledgerTimestamp" >= ${dateFrom ?? new Date(0)} AND "ledgerTimestamp" <= ${dateTo ?? new Date('9999-12-31')}`
+                : prisma.$queryRaw<Array<{ count: bigint }>>`SELECT COUNT(DISTINCT actor)::bigint AS count FROM "MarketplaceEvent"`,
             prisma.marketplaceEvent.count({ where: userFilter }),
             prisma.marketplaceEvent.count({ where: salesFilter }),
         ]);
 
         const totalVolume = volumeResult._sum.price?.toString() ?? '0';
-        const activeUsers = distinctActors.length;
+        const activeUsers = Number(distinctActors[0]?.count ?? 0);
 
         res.json({
             totalListings,
@@ -690,9 +777,42 @@ router.get('/wallets/:address/tokens', async (req: Request, res: Response) => {
                 where: { owner: address as string },
             }),
         ]);
+        const metadataListings = stakedNFTs.length
+            ? await prisma.listing.findMany({
+                  where: {
+                      OR: stakedNFTs.flatMap((nft) => [
+                          { collection: nft.collection, nftTokenId: nft.tokenId },
+                          { collection: nft.tokenAddress, nftTokenId: nft.tokenId },
+                      ]),
+                  },
+                  orderBy: { updatedAtLedger: 'desc' },
+              })
+            : [];
+        const stakedWithMetadata = await Promise.all(
+            stakedNFTs.map(async (nft) => {
+                const listing = metadataListings.find(
+                    (candidate) =>
+                        (candidate.collection === nft.collection ||
+                            candidate.collection === nft.tokenAddress) &&
+                        candidate.nftTokenId === nft.tokenId,
+                );
+                const metadata = listing?.metadataCid
+                    ? await getCached(
+                          `listing-metadata:${listing.metadataCid}`,
+                          METADATA_CACHE_TTL_SECONDS,
+                          () => resolveMetadataJson(listing.metadataCid),
+                      )
+                    : null;
+                return {
+                    ...nft,
+                    name: metadata?.title ?? listing?.title,
+                    image: metadata?.image,
+                };
+            }),
+        );
         res.json({
             ownedListings: serialize(ownedListings.map(mapListing)),
-            stakedNFTs: serialize(stakedNFTs),
+            stakedNFTs: serialize(stakedWithMetadata),
         });
     } catch (err) {
         console.error('Error details:', err);
@@ -726,18 +846,20 @@ router.get('/wallets/:address/portfolio', strictRateLimiter, async (req: Request
                 let totalValue = 0;
                 const collectionFloorPrices: Record<string, string> = {};
                 const collections = [...collectionSet];
-
-                for (const collection of collections) {
-                    const floorListing = await tx.listing.findFirst({
-                        where: { collection, status: 'Active' },
-                        orderBy: { price: 'asc' },
-                        select: { price: true },
-                    });
-                    if (floorListing) {
-                        const fp = Number(floorListing.price);
-                        collectionFloorPrices[collection] = fp.toFixed(7);
-                        totalValue += fp;
-                    }
+                const floorRows = collections.length ? await tx.listing.groupBy({
+                    by: ['collection'],
+                    where: { collection: { in: collections }, status: 'Active' },
+                    _min: { price: true },
+                }) : [];
+                const ownedCounts = new Map<string, number>();
+                for (const item of [...ownedListings, ...stakedNFTs]) {
+                    ownedCounts.set(item.collection, (ownedCounts.get(item.collection) ?? 0) + 1);
+                }
+                for (const row of floorRows) {
+                    if (row._min.price == null) continue;
+                    const fp = Number(row._min.price);
+                    collectionFloorPrices[row.collection] = fp.toFixed(7);
+                    totalValue += fp * (ownedCounts.get(row.collection) ?? 0);
                 }
 
                 return { ownedListings, stakedNFTs, collectionFloorPrices, totalValue };
@@ -798,25 +920,48 @@ router.get('/wallets/:address/preferences', async (req: Request, res: Response) 
     }
 });
 
-// PUT /wallets/:address/preferences — update user settings
-router.put('/wallets/:address/preferences', async (req: Request, res: Response) => {
+// PUT /wallets/:address/preferences — update user settings (signed challenge + zod)
+router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Request, res: Response) => {
     const address = req.params.address as string;
-    const { theme, currency, priceAlerts, language } = req.body || {};
+
+    if (!isValidStellarPublicKey(address)) {
+        return res.status(400).json({ error: 'Invalid Stellar public key' });
+    }
+
+    const auth = verifyWalletChallenge(
+        address,
+        req.get('x-wallet-challenge'),
+        req.get('x-wallet-signature'),
+    );
+    if (!auth.ok) {
+        return res.status(auth.status).json({ error: auth.error });
+    }
+
+    const parsed = preferencesBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+        return res.status(400).json({
+            error: 'Invalid preferences payload',
+            fields: zodFieldErrors(parsed.error),
+        });
+    }
+
+    const { theme, currency, priceAlerts, language } = parsed.data;
+    const update: Record<string, unknown> = {};
+    if (theme !== undefined) update.theme = theme;
+    if (currency !== undefined) update.currency = currency;
+    if (priceAlerts !== undefined) update.priceAlerts = priceAlerts;
+    if (language !== undefined) update.language = language;
+
     try {
         const preferences = await prisma.userPreferences.upsert({
             where: { walletAddress: address },
-            update: { 
-                theme: theme !== undefined ? String(theme) : undefined, 
-                currency: currency !== undefined ? String(currency) : undefined, 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : undefined,
-                language: language !== undefined ? String(language) : undefined,
-            },
-            create: { 
-                walletAddress: address, 
-                theme: theme !== undefined ? String(theme) : "dark", 
-                currency: currency !== undefined ? String(currency) : "XLM", 
-                priceAlerts: priceAlerts !== undefined ? Boolean(priceAlerts) : false,
-                language: language !== undefined ? String(language) : "en",
+            update,
+            create: {
+                walletAddress: address,
+                theme: theme ?? "dark",
+                currency: currency ?? "XLM",
+                priceAlerts: priceAlerts ?? false,
+                language: language ?? "en",
             },
         });
         res.json(preferences);

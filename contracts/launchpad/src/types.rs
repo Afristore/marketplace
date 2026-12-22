@@ -17,6 +17,7 @@ pub enum Error {
     /// The ERC-721 collection symbol was empty. Appended after `InvalidFee`
     /// so existing discriminants are unchanged.
     EmptySymbol = 11,
+    InvalidRoyalty = 12,
 }
 
 /// Which of the four collection types was deployed.

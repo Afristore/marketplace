@@ -9,6 +9,8 @@ import {
   setAllowed,
   getNetworkDetails,
 } from "@stellar/freighter-api";
+// signMessage may be missing from older freighter-api type defs
+import * as freighterApi from "@stellar/freighter-api";
 
 export interface FreighterAccount {
   publicKey: string;
@@ -148,4 +150,48 @@ export async function getConnectedPublicKey(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+// ─── SEP-10-style signed challenge ───────────────────────────────────────────
+
+export interface SignedWalletChallenge {
+  challenge: string;
+  signature: string;
+}
+
+/**
+ * Builds a short-lived challenge bound to `publicKey` and signs it via Freighter.
+ */
+export async function signWalletChallenge(
+  publicKey: string,
+): Promise<SignedWalletChallenge> {
+  const challenge = [
+    "afristore-preferences-auth",
+    `Address: ${publicKey}`,
+    `Timestamp: ${Date.now()}`,
+  ].join("\n");
+
+  const signMessageFn = (freighterApi as { signMessage?: (msg: string, opts?: unknown) => Promise<unknown> }).signMessage;
+  if (typeof signMessageFn !== "function") {
+    throw new Error("Freighter signMessage is unavailable");
+  }
+  const result = await signMessageFn(challenge, {
+    address: publicKey,
+  });
+
+  let signature: string | undefined;
+  if (typeof result === "string") {
+    signature = result;
+  } else if (result && typeof result === "object") {
+    const r = result as { signedMessage?: string; signature?: string; error?: string };
+    signature = r.signedMessage ?? r.signature;
+    if (!signature && r.error) {
+      throw new Error(`Freighter sign error: ${r.error}`);
+    }
+  }
+  if (!signature) {
+    throw new Error("Freighter did not return a challenge signature");
+  }
+
+  return { challenge, signature };
 }

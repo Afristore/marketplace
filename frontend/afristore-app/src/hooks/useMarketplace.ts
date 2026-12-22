@@ -20,6 +20,7 @@ import {
   fetchOwnedListings,
 } from "@/lib/indexer";
 import { config } from "@/lib/config";
+import { indexerApiUrl } from "@/lib/indexer-url";
 import { ArtworkMetadata } from "@/lib/ipfs";
 import { getReadableErrorMessage } from "@/lib/errors";
 import { useTransientErrorToast } from "./useTransientErrorToast";
@@ -83,7 +84,7 @@ export function useMarketplace(opts?: { page?: number; limit?: number }) {
   // Subscribe to real-time updates via SSE (issue #161).
   useEffect(() => {
     if (typeof window === "undefined" || !config.indexerUrl) return;
-    const es = new EventSource(`${config.indexerUrl}/events/stream`);
+    const es = new EventSource(indexerApiUrl("/events/stream"));
     es.onmessage = () => {
       refresh();
     };

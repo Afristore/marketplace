@@ -13,4 +13,5 @@ pub enum SplitterError {
     TooManyBeneficiaries = 6,
     BeneficiaryNotFound = 7,
     InvalidToken = 8,
+    DuplicateBeneficiary = 9,
 }

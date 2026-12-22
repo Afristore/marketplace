@@ -5,8 +5,10 @@ use crate::oracle;
 use crate::types::{PlatformConfig, Position, SettleResult};
 
 // All USD amounts use 7-decimal fixed-point (e.g. 1 USD = 10_000_000).
-// Token amounts also use 7-decimal fixed-point to match oracle prices.
-const DECIMALS: i128 = 10_000_000; // 1e7
+// Token amounts also use 7-decimal fixed-point to match oracle prices; this is
+// guaranteed by `oracle::require_supported_decimals`, which rejects any
+// collateral currency whose `decimals()` is not `oracle::DECIMALS`.
+const DECIMALS: i128 = oracle::DECIMAL_SCALE; // 1e7
 
 /// Convert a USD amount (7 decimals) to token units (7 decimals) given an
 /// oracle price (USD per 1 token, 7 decimals).
@@ -44,12 +46,9 @@ fn usd_to_token_amount(usd_amount: i128, oracle_price: i128) -> i128 {
 ///   liquidator_payout  = usd_to_token(liquidator_fee_usd, price)
 ///   borrower_rem       = collateral_amount - debit_tokens   // clamped to 0
 ///
-/// Payout priority when collateral is insufficient (underwater position):
-///   1. lender_payout      (principal + accrued interest)
-///   2. liquidator_payout  (liquidation incentive)
-///   3. platform_payout    (protocol fee, waived first)
-///
-/// The lender must never be subordinated to protocol or liquidator fees.
+/// Underwater positions (collateral < requested payouts) are paid in strict
+/// priority order — lender, then liquidator, then platform — so protocol
+/// fees are waived before the lender's principal and interest are cut.
 ///
 /// Does NOT transfer the NFT — by design the NFT stays with the borrower
 /// (or was already returned before this call).
@@ -97,9 +96,12 @@ pub fn settle(
     let available_collateral = position.collateral_amount;
 
     // Cap total payouts to position.collateral_amount.
-    // If the loan is underwater (collateral < total debit), pay the lender's
-    // principal + interest first, then the liquidator incentive, and only then
-    // the platform fee. The platform fee is the first to be waived/reduced.
+    // If the loan is underwater (collateral < total debit), the shortfall is
+    // absorbed in reverse priority order so the lender is made whole first:
+    //   1. lender     — principal + accrued interest
+    //   2. liquidator — liquidation incentive
+    //   3. platform   — protocol fee (reduced / waived first)
+    // Payouts never exceed the position's own deposited collateral.
     let (lender_payout, liquidator_payout, platform_payout) = {
         let total_requested =
             requested_lender_payout + requested_liquidator_payout + requested_platform_payout;
@@ -110,13 +112,15 @@ pub fn settle(
                 requested_platform_payout,
             )
         } else {
-            let actual_lender = core::cmp::min(requested_lender_payout, available_collateral);
-            let after_lender = available_collateral - actual_lender;
+            let mut rem = available_collateral.max(0);
 
-            let actual_liquidator = core::cmp::min(requested_liquidator_payout, after_lender);
-            let after_liquidator = after_lender - actual_liquidator;
+            let actual_lender = core::cmp::min(requested_lender_payout, rem);
+            rem -= actual_lender;
 
-            let actual_platform = core::cmp::min(requested_platform_payout, after_liquidator);
+            let actual_liquidator = core::cmp::min(requested_liquidator_payout, rem);
+            rem -= actual_liquidator;
+
+            let actual_platform = core::cmp::min(requested_platform_payout, rem);
 
             (actual_lender, actual_liquidator, actual_platform)
         }
