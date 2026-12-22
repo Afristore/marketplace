@@ -28,6 +28,9 @@ const EVENT_PARTY_KEYS = [
     'winner',
     'creator',
     'recipient',
+    'lender',
+    'borrower',
+    'liquidator',
 ] as const;
 
 /**
@@ -191,6 +194,8 @@ const preferencesBodySchema = z
         currency: z.enum(['XLM', 'USDC', 'EUR', 'NGN']).optional(),
         // Strict boolean — rejects Boolean("false") style coercion.
         priceAlerts: z.boolean().optional(),
+        offerUpdates: z.boolean().optional(),
+        auctionEndings: z.boolean().optional(),
         language: z.string().min(2).max(16).optional(),
     })
     .strict();
@@ -608,7 +613,7 @@ router.get('/wallets/:address/activity', strictRateLimiter, async (req: Request,
     const address = req.params.address as string;
     const take = Math.min(parseInt(String(req.query.limit || '50'), 10) || 50, 200);
     try {
-        const jsonKeys = ['buyer', 'artist', 'offerer', 'bidder', 'winner', 'creator'];
+        const jsonKeys = ['buyer', 'artist', 'offerer', 'bidder', 'winner', 'creator', 'lender', 'borrower', 'liquidator'];
         const fromJson = jsonKeys.map((path) => ({
             data: { path: [path], equals: address },
         }));
@@ -953,11 +958,13 @@ router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Reque
         });
     }
 
-    const { theme, currency, priceAlerts, language } = parsed.data;
+    const { theme, currency, priceAlerts, offerUpdates, auctionEndings, language } = parsed.data;
     const update: Record<string, unknown> = {};
     if (theme !== undefined) update.theme = theme;
     if (currency !== undefined) update.currency = currency;
     if (priceAlerts !== undefined) update.priceAlerts = priceAlerts;
+    if (offerUpdates !== undefined) update.offerUpdates = offerUpdates;
+    if (auctionEndings !== undefined) update.auctionEndings = auctionEndings;
     if (language !== undefined) update.language = language;
 
     try {
@@ -969,6 +976,8 @@ router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Reque
                 theme: theme ?? "dark",
                 currency: currency ?? "XLM",
                 priceAlerts: priceAlerts ?? false,
+                offerUpdates: offerUpdates ?? true,
+                auctionEndings: auctionEndings ?? true,
                 language: language ?? "en",
             },
         });
