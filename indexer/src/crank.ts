@@ -764,12 +764,6 @@ export async function updatePositionHealthFactors(
           belowThreshold,
         });
       } else {
-        updates.push({
-          positionId: position.positionId,
-          healthFactor: null,
-          belowThreshold: false,
-        });
-      
         log.warn('Could not fetch collateral price', {
           positionId: position.positionId.toString(),
           collateralCurrency: position.collateralCurrency,
