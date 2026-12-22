@@ -934,6 +934,53 @@ fn test_settle_liquidation_full_collateral_consumed() {
 }
 
 #[test]
+fn test_settle_underwater_reduces_platform_fee_last() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|l| l.timestamp = 86400 * 30);
+
+    let lender = Address::generate(&env);
+    let borrower = Address::generate(&env);
+    let liquidator_addr = Address::generate(&env);
+    let fee_receiver = Address::generate(&env);
+    let oracle = create_default_oracle(&env);
+    let admin = Address::generate(&env);
+
+    let (col_token, col_admin) = create_token(&env, &admin);
+    let contract_id = env.register(LendingContract, ());
+
+    // Total requested is 116.6M (110M lender + 5.5M liquidator + 1.1M platform),
+    // but only 116M is available. Lender and liquidator are made whole and the
+    // platform fee absorbs the entire shortfall (1.1M -> 0.5M).
+    col_admin.mint(&contract_id, &116_000_000);
+
+    let config = make_config(&env, fee_receiver.clone(), oracle.clone());
+    let position = make_position(
+        &env,
+        lender.clone(),
+        borrower.clone(),
+        col_token.address.clone(),
+        116_000_000,
+    );
+
+    let result = env.as_contract(&contract_id, || {
+        settle(&env, &position, Some(liquidator_addr.clone()), &config)
+    });
+
+    assert_eq!(result.lender_payout, 110_000_000);
+    assert_eq!(result.liquidator_payout, 5_500_000);
+    assert_eq!(result.platform_payout, 500_000);
+    assert_eq!(result.debit_tokens, 116_000_000);
+    assert_eq!(result.borrower_rem, 0);
+
+    assert_eq!(col_token.balance(&lender), 110_000_000);
+    assert_eq!(col_token.balance(&fee_receiver), 500_000);
+    assert_eq!(col_token.balance(&liquidator_addr), 5_500_000);
+    assert_eq!(col_token.balance(&borrower), 0);
+    assert_eq!(col_token.balance(&contract_id), 0);
+}
+
+#[test]
 fn test_settle_zero_interest_zero_liquidator_fee() {
     let env = Env::default();
     env.mock_all_auths();
@@ -1387,9 +1434,8 @@ fn test_liquidate_unhealthy_position() {
     });
 
     assert_eq!(nft_token.balance(&borrower), nft_borrower_before);
-    // 105 tokens vs 106 requested (100 owed + 5 liquidator + 1 platform):
-    // the lender and liquidator are paid in full and the shortfall comes out
-    // of the platform fee (#1422).
+    // Collateral (105) covers the 100 principal and the 5 liquidator fee, but
+    // not the 1 platform fee, which is waived first.
     assert_eq!(col_token.balance(&lender), 100_000_000);
     assert_eq!(col_token.balance(&liquidator), 5_000_000);
     assert_eq!(col_token.balance(&fee_receiver), 0);
@@ -3793,9 +3839,9 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
     });
 
     // Payout assertions:
-    // The lender has priority over fees (#1422): the 50_000_000 of collateral
-    // does not even cover the $100 owed, so it all goes to the lender and the
-    // liquidator and platform fees are waived.
+    // The lender's principal + interest is prioritized: the entire 50_000_000
+    // collateral goes to the lender, and both fees are waived. The total
+    // transferred out is exactly this position's collateral.
     let lender_bal = col_token.balance(&lender);
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
@@ -3810,7 +3856,7 @@ fn test_liquidate_deeply_underwater_position_caps_payouts_to_position_collateral
 }
 
 #[test]
-fn test_liquidate_partially_underwater_position_prioritises_lender_without_exceeding_collateral() {
+fn test_liquidate_partially_underwater_position_prioritizes_lender_without_exceeding_collateral() {
     let env = Env::default();
     env.mock_all_auths();
     env.ledger().with_mut(|l| l.timestamp = 2_000);
@@ -3884,8 +3930,8 @@ fn test_liquidate_partially_underwater_position_prioritises_lender_without_excee
     let liq_bal = col_token.balance(&liquidator);
     let fee_bal = col_token.balance(&fee_receiver);
 
-    // Lender is paid in full first, the liquidator gets the remaining
-    // 3 tokens, and the platform fee is waived (#1422).
+    // Lender is made whole first (100 tokens), the liquidator receives the
+    // remaining 3 of its requested 5 tokens, and the platform fee is waived.
     assert_eq!(lender_bal, 100_000_000);
     assert_eq!(liq_bal, 3_000_000);
     assert_eq!(fee_bal, 0);
