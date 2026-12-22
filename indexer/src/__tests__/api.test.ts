@@ -681,7 +681,7 @@ describe('GET /wallets/:address/activity — extended', () => {
     expect(res.body.error).toBeDefined();
   });
 
-  it('queries both the actor field and JSON data fields', async () => {
+  it('queries both the actor field and JSON data fields including lending parties (#1481)', async () => {
     mockPrisma.marketplaceEvent.findMany.mockResolvedValue([]);
     const addr = 'GACTORTEST';
     await request(app).get(`/wallets/${addr}/activity`);
@@ -691,6 +691,11 @@ describe('GET /wallets/:address/activity — extended', () => {
     expect(call.where.OR.length).toBeGreaterThan(1);
     const hasActorClause = call.where.OR.some((c: any) => c.actor === addr);
     expect(hasActorClause).toBe(true);
+    for (const key of ['lender', 'borrower', 'liquidator']) {
+      expect(call.where.OR).toContainEqual({
+        data: { path: [key], equals: addr },
+      });
+    }
   });
 
   it('orders results by ledgerSequence descending', async () => {
@@ -969,7 +974,7 @@ describe('PUT /wallets/:address/preferences', () => {
     );
   });
 
-  it('persists theme/currency/priceAlerts/language fields', async () => {
+  it('persists theme/currency/priceAlerts/offerUpdates/auctionEndings/language fields (#1474)', async () => {
     mockPrisma.userPreferences.upsert.mockResolvedValue({});
     const auth = signChallenge();
 
@@ -977,12 +982,49 @@ describe('PUT /wallets/:address/preferences', () => {
       .put(`/wallets/${WALLET}/preferences`)
       .set('x-wallet-challenge', auth.challenge)
       .set('x-wallet-signature', auth.signature)
-      .send({ theme: 'dark', currency: 'NGN', priceAlerts: true, language: 'fr' });
+      .send({
+        theme: 'dark',
+        currency: 'NGN',
+        priceAlerts: true,
+        offerUpdates: false,
+        auctionEndings: false,
+        language: 'fr',
+      });
 
     const args = mockPrisma.userPreferences.upsert.mock.calls[0][0];
-    const expected = { theme: 'dark', currency: 'NGN', priceAlerts: true, language: 'fr' };
+    const expected = {
+      theme: 'dark',
+      currency: 'NGN',
+      priceAlerts: true,
+      offerUpdates: false,
+      auctionEndings: false,
+      language: 'fr',
+    };
     expect(args.update).toEqual(expected);
     expect(args.create).toEqual({ walletAddress: WALLET, ...expected });
+  });
+
+  it('defaults offerUpdates and auctionEndings to true on create when omitted (#1474)', async () => {
+    mockPrisma.userPreferences.upsert.mockResolvedValue({});
+    const auth = signChallenge();
+
+    await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ theme: 'light' });
+
+    const args = mockPrisma.userPreferences.upsert.mock.calls[0][0];
+    expect(args.create).toEqual({
+      walletAddress: WALLET,
+      theme: 'light',
+      currency: 'XLM',
+      priceAlerts: false,
+      offerUpdates: true,
+      auctionEndings: true,
+      language: 'en',
+    });
+    expect(args.update).toEqual({ theme: 'light' });
   });
 
   it('rejects unknown fields with 400 field errors', async () => {
@@ -991,10 +1033,24 @@ describe('PUT /wallets/:address/preferences', () => {
       .put(`/wallets/${WALLET}/preferences`)
       .set('x-wallet-challenge', auth.challenge)
       .set('x-wallet-signature', auth.signature)
-      .send({ theme: 'dark', offerUpdates: false });
+      .send({ theme: 'dark', unknownField: true });
 
     expect(res.status).toBe(400);
     expect(res.body.fields).toBeDefined();
+    expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
+  });
+
+  it('rejects non-boolean offerUpdates and auctionEndings values (#1474)', async () => {
+    const auth = signChallenge();
+    const res = await request(app)
+      .put(`/wallets/${WALLET}/preferences`)
+      .set('x-wallet-challenge', auth.challenge)
+      .set('x-wallet-signature', auth.signature)
+      .send({ offerUpdates: 'false', auctionEndings: 1 });
+
+    expect(res.status).toBe(400);
+    expect(res.body.fields?.offerUpdates).toBeDefined();
+    expect(res.body.fields?.auctionEndings).toBeDefined();
     expect(mockPrisma.userPreferences.upsert).not.toHaveBeenCalled();
   });
 
@@ -1295,7 +1351,7 @@ describe('eventMatchesWallet', () => {
     ).toBe(true);
   });
 
-  it('matches buyer / artist / offerer fields in data', () => {
+  it('matches buyer / artist / offerer / lender / borrower / liquidator fields in data (#1481)', () => {
     expect(
       eventMatchesWallet({ actor: 'GOTHER', data: { buyer: wallet } }, wallet)
     ).toBe(true);
@@ -1304,6 +1360,15 @@ describe('eventMatchesWallet', () => {
     ).toBe(true);
     expect(
       eventMatchesWallet({ actor: 'GOTHER', data: { offerer: wallet } }, wallet)
+    ).toBe(true);
+    expect(
+      eventMatchesWallet({ actor: 'GOTHER', data: { lender: wallet } }, wallet)
+    ).toBe(true);
+    expect(
+      eventMatchesWallet({ actor: 'GOTHER', data: { borrower: wallet } }, wallet)
+    ).toBe(true);
+    expect(
+      eventMatchesWallet({ actor: 'GOTHER', data: { liquidator: wallet } }, wallet)
     ).toBe(true);
   });
 

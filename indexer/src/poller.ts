@@ -1164,7 +1164,14 @@ export async function processEvent(event: any, tx?: any, skipInsert = false, pre
   // Update Listing/Position state based on event type
   // Lending position liquidation carries a position_id mapped to listingId by the parser,
   // so we guard here for all remaining event types that require an entity id.
-  if (!listingId && !event.positionId && !data?.position_id && !data?.listing_id) return;
+  if (
+    !listingId &&
+    !event.positionId &&
+    !data?.position_id &&
+    !data?.listing_id &&
+    eventType !== "CONFIG_UPDATED"
+  )
+    return;
 
   switch (eventType) {
     case "LISTING_CREATED": {
@@ -1423,13 +1430,15 @@ export async function processEvent(event: any, tx?: any, skipInsert = false, pre
     }
 
     case "OFFER_ACCEPTED": {
-      await db.offer.update({
+      const { count: offerCount } = await db.offer.updateMany({
         where: { offerId: BigInt(data.offer_id) },
         data: {
           status: "Accepted",
           updatedAtLedger: ledgerSequence,
         },
       });
+      if (offerCount === 0)
+        log.warn("OFFER_ACCEPTED: offer not found — proceeding to update listing", { offerId: data.offer_id, listingId: data.listing_id, ledgerSequence });
       const { count: listingCount } = await db.listing.updateMany({
         where: { listingId: BigInt(data.listing_id) },
         data: {
@@ -1444,24 +1453,28 @@ export async function processEvent(event: any, tx?: any, skipInsert = false, pre
     }
 
     case "OFFER_REJECTED": {
-      await db.offer.update({
+      const { count } = await db.offer.updateMany({
         where: { offerId: BigInt(data.offer_id) },
         data: {
           status: "Rejected",
           updatedAtLedger: ledgerSequence,
         },
       });
+      if (count === 0)
+        log.warn("OFFER_REJECTED: offer not found", { offerId: data.offer_id, ledgerSequence });
       break;
     }
 
     case "OFFER_WITHDRAWN": {
-      await db.offer.update({
+      const { count } = await db.offer.updateMany({
         where: { offerId: BigInt(data.offer_id) },
         data: {
           status: "Withdrawn",
           updatedAtLedger: ledgerSequence,
         },
       });
+      if (count === 0)
+        log.warn("OFFER_WITHDRAWN: offer not found", { offerId: data.offer_id, ledgerSequence });
       break;
     }
 
@@ -1839,19 +1852,44 @@ export async function processEvent(event: any, tx?: any, skipInsert = false, pre
     }
 
     case 'CONFIG_UPDATED': {
+      const admin = data.admin;
+      const feeReceiver = data.fee_receiver ?? data.feeReceiver;
+      const platformFeeBps = data.platform_fee_bps ?? data.platformFeeBps;
+      const liquidatorFeeBps = data.liquidator_fee_bps ?? data.liquidatorFeeBps;
+      const minBufferBps = data.min_buffer_bps ?? data.minBufferBps;
+      const maxBufferBps = data.max_buffer_bps ?? data.maxBufferBps;
+      const minLiqThresholdBps = data.min_liq_threshold_bps ?? data.minLiqThresholdBps;
+      const maxLiqThresholdBps = data.max_liq_threshold_bps ?? data.maxLiqThresholdBps;
+      const oracleAddress = data.oracle_address ?? data.oracleAddress;
+      const maxPriceStalenessSecs = data.max_price_staleness_secs ?? data.maxPriceStalenessSecs;
+
       await db.lendingConfig.upsert({
         where: { id: 1 },
         create: {
           id: 1,
-          platformFeeRate: data.platform_fee_rate ? BigInt(data.platform_fee_rate).toString() : '100',
-          minHealthFactor: data.min_health_factor ? BigInt(data.min_health_factor).toString() : '150',
-          liquidationThreshold: data.liquidation_threshold ? BigInt(data.liquidation_threshold).toString() : '120',
+          admin: admin !== undefined && admin !== null ? String(admin) : actor,
+          feeReceiver: feeReceiver !== undefined && feeReceiver !== null ? String(feeReceiver) : '',
+          platformFeeBps: platformFeeBps !== undefined && platformFeeBps !== null ? Number(platformFeeBps) : 0,
+          liquidatorFeeBps: liquidatorFeeBps !== undefined && liquidatorFeeBps !== null ? Number(liquidatorFeeBps) : 0,
+          minBufferBps: minBufferBps !== undefined && minBufferBps !== null ? Number(minBufferBps) : 0,
+          maxBufferBps: maxBufferBps !== undefined && maxBufferBps !== null ? Number(maxBufferBps) : 0,
+          minLiqThresholdBps: minLiqThresholdBps !== undefined && minLiqThresholdBps !== null ? Number(minLiqThresholdBps) : 0,
+          maxLiqThresholdBps: maxLiqThresholdBps !== undefined && maxLiqThresholdBps !== null ? Number(maxLiqThresholdBps) : 0,
+          oracleAddress: oracleAddress !== undefined && oracleAddress !== null ? String(oracleAddress) : '',
+          maxPriceStalenessSecs: maxPriceStalenessSecs !== undefined && maxPriceStalenessSecs !== null ? BigInt(maxPriceStalenessSecs) : 0n,
           updatedAtLedger: ledgerSequence,
         },
         update: {
-          platformFeeRate: data.platform_fee_rate ? BigInt(data.platform_fee_rate).toString() : undefined,
-          minHealthFactor: data.min_health_factor ? BigInt(data.min_health_factor).toString() : undefined,
-          liquidationThreshold: data.liquidation_threshold ? BigInt(data.liquidation_threshold).toString() : undefined,
+          ...(admin !== undefined && admin !== null ? { admin: String(admin) } : {}),
+          ...(feeReceiver !== undefined && feeReceiver !== null ? { feeReceiver: String(feeReceiver) } : {}),
+          ...(platformFeeBps !== undefined && platformFeeBps !== null ? { platformFeeBps: Number(platformFeeBps) } : {}),
+          ...(liquidatorFeeBps !== undefined && liquidatorFeeBps !== null ? { liquidatorFeeBps: Number(liquidatorFeeBps) } : {}),
+          ...(minBufferBps !== undefined && minBufferBps !== null ? { minBufferBps: Number(minBufferBps) } : {}),
+          ...(maxBufferBps !== undefined && maxBufferBps !== null ? { maxBufferBps: Number(maxBufferBps) } : {}),
+          ...(minLiqThresholdBps !== undefined && minLiqThresholdBps !== null ? { minLiqThresholdBps: Number(minLiqThresholdBps) } : {}),
+          ...(maxLiqThresholdBps !== undefined && maxLiqThresholdBps !== null ? { maxLiqThresholdBps: Number(maxLiqThresholdBps) } : {}),
+          ...(oracleAddress !== undefined && oracleAddress !== null ? { oracleAddress: String(oracleAddress) } : {}),
+          ...(maxPriceStalenessSecs !== undefined && maxPriceStalenessSecs !== null ? { maxPriceStalenessSecs: BigInt(maxPriceStalenessSecs) } : {}),
           updatedAtLedger: ledgerSequence,
         },
       });

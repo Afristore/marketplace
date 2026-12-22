@@ -77,8 +77,12 @@ const mockPrisma = vi.hoisted(() => ({
   offer: {
     upsert: vi.fn().mockResolvedValue({}),
     update: vi.fn().mockResolvedValue({}),
+    updateMany: vi.fn().mockResolvedValue({ count: 1 }),
   },
   collection: {
+    upsert: vi.fn().mockResolvedValue({}),
+  },
+  lendingConfig: {
     upsert: vi.fn().mockResolvedValue({}),
   },
   lendingListing: {
@@ -615,8 +619,8 @@ describe("processEvent — OFFER_ACCEPTED", () => {
     };
     await processEvent(makeEvent("OFFER_ACCEPTED", 42n, "GA_OWNER", data, 640));
 
-    expect(mockPrisma.offer.update).toHaveBeenCalledOnce();
-    expect(mockPrisma.offer.update).toHaveBeenCalledWith({
+    expect(mockPrisma.offer.updateMany).toHaveBeenCalledOnce();
+    expect(mockPrisma.offer.updateMany).toHaveBeenCalledWith({
       where: { offerId: 1n },
       data: {
         status: "Accepted",
@@ -633,6 +637,138 @@ describe("processEvent — OFFER_ACCEPTED", () => {
         updatedAtLedger: 640,
       }),
     });
+  });
+
+  it("still updates listing to Sold when offer row is missing (#1469)", async () => {
+    mockPrisma.offer.updateMany.mockResolvedValueOnce({ count: 0 });
+    const data = {
+      offer_id: 999,
+      listing_id: 42,
+      offerer: "GA_OFFERER",
+      amount: "30000000",
+    };
+
+    await expect(
+      processEvent(makeEvent("OFFER_ACCEPTED", 42n, "GA_OWNER", data, 641)),
+    ).resolves.toBeUndefined();
+
+    expect(mockPrisma.offer.updateMany).toHaveBeenCalledWith({
+      where: { offerId: 999n },
+      data: {
+        status: "Accepted",
+        updatedAtLedger: 641,
+      },
+    });
+    expect(mockPrisma.listing.updateMany).toHaveBeenCalledWith({
+      where: { listingId: 42n },
+      data: expect.objectContaining({
+        status: "Sold",
+        owner: "GA_OFFERER",
+        updatedAtLedger: 641,
+      }),
+    });
+  });
+
+  it("uses updateMany for OFFER_REJECTED and OFFER_WITHDRAWN when offer row is missing (#1469)", async () => {
+    mockPrisma.offer.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      processEvent(
+        makeEvent("OFFER_REJECTED", 42n, "GA_OWNER", { offer_id: 50 }, 642),
+      ),
+    ).resolves.toBeUndefined();
+    expect(mockPrisma.offer.updateMany).toHaveBeenCalledWith({
+      where: { offerId: 50n },
+      data: { status: "Rejected", updatedAtLedger: 642 },
+    });
+
+    mockPrisma.offer.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(
+      processEvent(
+        makeEvent("OFFER_WITHDRAWN", 42n, "GA_OFFERER", { offer_id: 51 }, 643),
+      ),
+    ).resolves.toBeUndefined();
+    expect(mockPrisma.offer.updateMany).toHaveBeenCalledWith({
+      where: { offerId: 51n },
+      data: { status: "Withdrawn", updatedAtLedger: 643 },
+    });
+  });
+});
+
+// ── CONFIG_UPDATED (#1468) ─────────────────────────────────────────────────────
+
+describe("processEvent — CONFIG_UPDATED (#1468)", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("maps CONFIG_UPDATED payload to actual LendingConfig schema columns", async () => {
+    const data = {
+      admin: "GADMIN",
+      fee_receiver: "GFEES",
+      platform_fee_bps: 250,
+      liquidator_fee_bps: 500,
+      min_buffer_bps: 11000,
+      max_buffer_bps: 20000,
+      min_liq_threshold_bps: 10500,
+      max_liq_threshold_bps: 15000,
+      oracle_address: "CORACLE",
+      max_price_staleness_secs: "3600",
+    };
+
+    await processEvent(makeEvent("CONFIG_UPDATED", null, "GADMIN", data, 900));
+
+    expect(mockPrisma.lendingConfig.upsert).toHaveBeenCalledOnce();
+    expect(mockPrisma.lendingConfig.upsert).toHaveBeenCalledWith({
+      where: { id: 1 },
+      create: {
+        id: 1,
+        admin: "GADMIN",
+        feeReceiver: "GFEES",
+        platformFeeBps: 250,
+        liquidatorFeeBps: 500,
+        minBufferBps: 11000,
+        maxBufferBps: 20000,
+        minLiqThresholdBps: 10500,
+        maxLiqThresholdBps: 15000,
+        oracleAddress: "CORACLE",
+        maxPriceStalenessSecs: 3600n,
+        updatedAtLedger: 900,
+      },
+      update: {
+        admin: "GADMIN",
+        feeReceiver: "GFEES",
+        platformFeeBps: 250,
+        liquidatorFeeBps: 500,
+        minBufferBps: 11000,
+        maxBufferBps: 20000,
+        minLiqThresholdBps: 10500,
+        maxLiqThresholdBps: 15000,
+        oracleAddress: "CORACLE",
+        maxPriceStalenessSecs: 3600n,
+        updatedAtLedger: 900,
+      },
+    });
+  });
+
+  it("preserves explicit zero values on partial CONFIG_UPDATED payloads", async () => {
+    await processEvent(
+      makeEvent(
+        "CONFIG_UPDATED",
+        null,
+        "GADMIN",
+        { platform_fee_bps: 0, liquidator_fee_bps: 0 },
+        901,
+      ),
+    );
+
+    expect(mockPrisma.lendingConfig.upsert).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { id: 1 },
+        update: {
+          platformFeeBps: 0,
+          liquidatorFeeBps: 0,
+          updatedAtLedger: 901,
+        },
+      }),
+    );
   });
 });
 

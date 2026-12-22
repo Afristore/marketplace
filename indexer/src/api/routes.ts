@@ -28,6 +28,9 @@ const EVENT_PARTY_KEYS = [
     'winner',
     'creator',
     'recipient',
+    'lender',
+    'borrower',
+    'liquidator',
 ] as const;
 
 /**
@@ -191,6 +194,8 @@ const preferencesBodySchema = z
         currency: z.enum(['XLM', 'USDC', 'EUR', 'NGN']).optional(),
         // Strict boolean — rejects Boolean("false") style coercion.
         priceAlerts: z.boolean().optional(),
+        offerUpdates: z.boolean().optional(),
+        auctionEndings: z.boolean().optional(),
         language: z.string().min(2).max(16).optional(),
     })
     .strict();
@@ -608,7 +613,7 @@ router.get('/wallets/:address/activity', strictRateLimiter, async (req: Request,
     const address = req.params.address as string;
     const take = Math.min(parseInt(String(req.query.limit || '50'), 10) || 50, 200);
     try {
-        const jsonKeys = ['buyer', 'artist', 'offerer', 'bidder', 'winner', 'creator'];
+        const jsonKeys = ['buyer', 'artist', 'offerer', 'bidder', 'winner', 'creator', 'lender', 'borrower', 'liquidator'];
         const fromJson = jsonKeys.map((path) => ({
             data: { path: [path], equals: address },
         }));
@@ -632,40 +637,29 @@ router.get('/wallets/:address/activity', strictRateLimiter, async (req: Request,
 router.get('/wallets/:address/royalty-stats', strictRateLimiter, async (req: Request, res: Response) => {
     const { address } = req.params;
     try {
-        const sold = await prisma.listing.findMany({
-            where: {
-                status: 'Sold',
-                NOT: { artist: address as string },
-            },
-            select: {
-                listingId: true,
-                price: true,
-                recipients: true,
-                updatedAtLedger: true,
-            },
-        });
-
-        let totalEarned = 0;
-        let payoutCount = 0;
-        let lastPayout = 0;
-
-        for (const row of sold) {
-            const recipients = (row.recipients as Array<{ address: string, percentage: number }>) || [];
-            const recipient = recipients.find(r => r.address === address);
-            if (recipient) {
-                payoutCount++;
-                const p = Number(row.price);
-                totalEarned += (p * recipient.percentage) / 10000;
-                if (row.updatedAtLedger > lastPayout) {
-                    lastPayout = row.updatedAtLedger;
-                }
-            }
-        }
+        const royaltyRows = await prisma.$queryRaw<Array<{ totalEarned: string; payoutCount: bigint; listingIds: bigint[] }>>`
+                SELECT COALESCE(SUM(l.price * (r->>'percentage')::numeric / 10000), 0)::text AS "totalEarned",
+                       COUNT(*)::bigint AS "payoutCount",
+                       COALESCE(array_agg(DISTINCT l."listingId"), ARRAY[]::bigint[]) AS "listingIds"
+                FROM "Listing" l
+                CROSS JOIN LATERAL jsonb_array_elements(COALESCE(l.recipients, '[]'::jsonb)) r
+                WHERE l.status = 'Sold' AND l.artist <> ${address}
+                  AND r->>'address' = ${address}
+            `;
+        const payoutEvent = royaltyRows[0]?.listingIds.length
+            ? await prisma.marketplaceEvent.findFirst({
+                where: { eventType: 'ARTWORK_SOLD', listingId: { in: royaltyRows[0].listingIds } },
+                orderBy: { ledgerTimestamp: 'desc' },
+                select: { ledgerTimestamp: true },
+            })
+            : null;
+        const totalEarned = Number(royaltyRows[0]?.totalEarned ?? 0);
+        const payoutCount = Number(royaltyRows[0]?.payoutCount ?? 0);
 
         res.json({
             totalEarned: totalEarned.toFixed(7),
             payoutCount,
-            lastPayout: lastPayout > 0 ? lastPayout * 1000 : 0,
+            lastPayout: payoutEvent?.ledgerTimestamp.getTime() ?? 0,
         });
     } catch (err) {
         console.error('Error details:', err);
@@ -856,18 +850,20 @@ router.get('/wallets/:address/portfolio', strictRateLimiter, async (req: Request
                 let totalValue = 0;
                 const collectionFloorPrices: Record<string, string> = {};
                 const collections = [...collectionSet];
-
-                for (const collection of collections) {
-                    const floorListing = await tx.listing.findFirst({
-                        where: { collection, status: 'Active' },
-                        orderBy: { price: 'asc' },
-                        select: { price: true },
-                    });
-                    if (floorListing) {
-                        const fp = Number(floorListing.price);
-                        collectionFloorPrices[collection] = fp.toFixed(7);
-                        totalValue += fp;
-                    }
+                const floorRows = collections.length ? await tx.listing.groupBy({
+                    by: ['collection'],
+                    where: { collection: { in: collections }, status: 'Active' },
+                    _min: { price: true },
+                }) : [];
+                const ownedCounts = new Map<string, number>();
+                for (const item of [...ownedListings, ...stakedNFTs]) {
+                    ownedCounts.set(item.collection, (ownedCounts.get(item.collection) ?? 0) + 1);
+                }
+                for (const row of floorRows) {
+                    if (row._min.price == null) continue;
+                    const fp = Number(row._min.price);
+                    collectionFloorPrices[row.collection] = fp.toFixed(7);
+                    totalValue += fp * (ownedCounts.get(row.collection) ?? 0);
                 }
 
                 return { ownedListings, stakedNFTs, collectionFloorPrices, totalValue };
@@ -953,11 +949,13 @@ router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Reque
         });
     }
 
-    const { theme, currency, priceAlerts, language } = parsed.data;
+    const { theme, currency, priceAlerts, offerUpdates, auctionEndings, language } = parsed.data;
     const update: Record<string, unknown> = {};
     if (theme !== undefined) update.theme = theme;
     if (currency !== undefined) update.currency = currency;
     if (priceAlerts !== undefined) update.priceAlerts = priceAlerts;
+    if (offerUpdates !== undefined) update.offerUpdates = offerUpdates;
+    if (auctionEndings !== undefined) update.auctionEndings = auctionEndings;
     if (language !== undefined) update.language = language;
 
     try {
@@ -969,6 +967,8 @@ router.put('/wallets/:address/preferences', strictRateLimiter, async (req: Reque
                 theme: theme ?? "dark",
                 currency: currency ?? "XLM",
                 priceAlerts: priceAlerts ?? false,
+                offerUpdates: offerUpdates ?? true,
+                auctionEndings: auctionEndings ?? true,
                 language: language ?? "en",
             },
         });
