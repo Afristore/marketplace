@@ -13,6 +13,7 @@ const mockPrisma = vi.hoisted(() => {
       findMany: vi.fn(),
       findUnique: vi.fn(),
       findFirst: vi.fn(),
+      groupBy: vi.fn(),
       count: vi.fn(),
       aggregate: vi.fn(),
     },
@@ -52,6 +53,7 @@ const mockPrisma = vi.hoisted(() => {
       findMany: vi.fn(),
       count: vi.fn(),
     },
+    $queryRaw: vi.fn(),
     // Array form: Promise.all(ops). Interactive form: callback(prisma).
     $transaction: vi.fn(async (arg: unknown) => {
       if (typeof arg === 'function') {
@@ -544,10 +546,12 @@ describe('GET /wallets/:address/royalty-stats', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('returns totals for resales where the wallet is in the recipients array', async () => {
-    mockPrisma.listing.findMany.mockResolvedValue([
-      { listingId: 1n, price: 100, recipients: [{ address: 'GCREATOR', percentage: 1000 }], updatedAtLedger: 100 },
-      { listingId: 2n, price: 200, recipients: [{ address: 'GCREATOR', percentage: 500 }], updatedAtLedger: 200 },
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '20', payoutCount: 2n, listingIds: [1n, 2n] },
     ]);
+    mockPrisma.marketplaceEvent.findFirst.mockResolvedValue({
+      ledgerTimestamp: new Date(200000),
+    });
 
     const res = await request(app).get('/wallets/GCREATOR/royalty-stats');
 
@@ -555,12 +559,10 @@ describe('GET /wallets/:address/royalty-stats', () => {
     expect(res.body.payoutCount).toBe(2);
     expect(parseFloat(res.body.totalEarned)).toBeCloseTo(20, 4);
     expect(res.body.lastPayout).toBe(200000);
-    expect(mockPrisma.listing.findMany).toHaveBeenCalledWith(
+    expect(mockPrisma.$queryRaw).toHaveBeenCalledOnce();
+    expect(mockPrisma.marketplaceEvent.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: {
-          status: 'Sold',
-          NOT: { artist: 'GCREATOR' },
-        },
+        where: { eventType: 'ARTWORK_SOLD', listingId: { in: [1n, 2n] } },
       })
     );
   });
@@ -584,6 +586,7 @@ describe('GET /stats', () => {
       { actor: 'ACTOR2' },
     ]);
     mockPrisma.marketplaceEvent.count.mockResolvedValue(5);
+    mockPrisma.$queryRaw.mockResolvedValue([{ count: 2n }]);
 
     const res = await request(app).get('/stats');
 
@@ -600,6 +603,7 @@ describe('GET /stats', () => {
     mockPrisma.listing.aggregate.mockResolvedValue({ _sum: { price: '5000' } });
     mockPrisma.marketplaceEvent.findMany.mockResolvedValue([{ actor: 'A1' }]);
     mockPrisma.marketplaceEvent.count.mockResolvedValue(3);
+    mockPrisma.$queryRaw.mockResolvedValue([{ count: 1n }]);
 
     const res = await request(app).get('/stats?range=week');
 
@@ -627,6 +631,7 @@ describe('GET /stats', () => {
     mockPrisma.listing.aggregate.mockResolvedValue({ _sum: { price: '5000' } });
     mockPrisma.marketplaceEvent.findMany.mockResolvedValue([{ actor: 'A1' }]);
     mockPrisma.marketplaceEvent.count.mockResolvedValue(3);
+    mockPrisma.$queryRaw.mockResolvedValue([{ count: 1n }]);
 
     const res = await request(app).get('/stats?from=2024-01-01&to=2024-01-07');
 
@@ -703,7 +708,9 @@ describe('GET /wallets/:address/royalty-stats — extended', () => {
   beforeEach(() => vi.clearAllMocks());
 
   it('returns zeros when the wallet has no secondary sales', async () => {
-    mockPrisma.listing.findMany.mockResolvedValue([]);
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '0', payoutCount: 0n, listingIds: [] },
+    ]);
     const res = await request(app).get('/wallets/GNEW/royalty-stats');
     expect(res.status).toBe(200);
     expect(parseFloat(res.body.totalEarned)).toBe(0);
@@ -712,8 +719,8 @@ describe('GET /wallets/:address/royalty-stats — extended', () => {
   });
 
   it('handles percentage of zero without producing NaN', async () => {
-    mockPrisma.listing.findMany.mockResolvedValue([
-      { listingId: 1n, price: 500, recipients: [{ address: 'GCREATOR', percentage: 0 }], updatedAtLedger: 10 },
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '0', payoutCount: 1n, listingIds: [1n] },
     ]);
     const res = await request(app).get('/wallets/GCREATOR/royalty-stats');
     expect(res.status).toBe(200);
@@ -722,43 +729,38 @@ describe('GET /wallets/:address/royalty-stats — extended', () => {
   });
 
   it('returns 500 when the database throws', async () => {
-    mockPrisma.listing.findMany.mockRejectedValue(new Error('DB error'));
+    mockPrisma.$queryRaw.mockRejectedValue(new Error('DB error'));
     const res = await request(app).get('/wallets/GCREATOR/royalty-stats');
     expect(res.status).toBe(500);
     expect(res.body.error).toBeDefined();
   });
 
-  it('picks the most recent updatedAtLedger as lastPayout', async () => {
-    mockPrisma.listing.findMany.mockResolvedValue([
-      { listingId: 1n, price: 100, recipients: [{ address: 'GCREATOR', percentage: 500 }], updatedAtLedger: 50 },
-      { listingId: 2n, price: 200, recipients: [{ address: 'GCREATOR', percentage: 500 }], updatedAtLedger: 200 }, // latest
-      { listingId: 3n, price: 150, recipients: [{ address: 'GCREATOR', percentage: 500 }], updatedAtLedger: 30 },
+  it('picks the most recent sale event as lastPayout', async () => {
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '15', payoutCount: 3n, listingIds: [1n, 2n, 3n] },
     ]);
+    mockPrisma.marketplaceEvent.findFirst.mockResolvedValue({
+      ledgerTimestamp: new Date(200000),
+    });
     const res = await request(app).get('/wallets/GCREATOR/royalty-stats');
     expect(res.status).toBe(200);
     expect(res.body.lastPayout).toBe(200 * 1000);
   });
 
-  it('correctly filters out self-sales', async () => {
-    mockPrisma.listing.findMany.mockResolvedValue([
-      { listingId: 1n, price: 100, recipients: [{ address: 'GCREATOR', percentage: 500 }], updatedAtLedger: 50 },
+  it('filters out self-sales in the royalty query', async () => {
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '0', payoutCount: 0n, listingIds: [] },
     ]);
     await request(app).get('/wallets/GCREATOR/royalty-stats');
-    expect(mockPrisma.listing.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          NOT: { artist: 'GCREATOR' },
-          status: 'Sold',
-        }),
-      })
-    );
+    const [strings] = mockPrisma.$queryRaw.mock.calls[0] as unknown as [TemplateStringsArray, ...unknown[]];
+    expect(strings.join(' ')).toContain('l.artist <>');
+    expect(mockPrisma.$queryRaw).toHaveBeenCalledOnce();
   });
 
   it('accumulates totalEarned correctly across multiple resales', async () => {
     // 100 @ 1000 bps = 10; 200 @ 500 bps = 10; total = 20
-    mockPrisma.listing.findMany.mockResolvedValue([
-      { listingId: 1n, price: 100, recipients: [{ address: 'GCREATOR', percentage: 1000 }], updatedAtLedger: 100 },
-      { listingId: 2n, price: 200, recipients: [{ address: 'GCREATOR', percentage: 500 }],  updatedAtLedger: 200 },
+    mockPrisma.$queryRaw.mockResolvedValue([
+      { totalEarned: '20', payoutCount: 2n, listingIds: [1n, 2n] },
     ]);
     const res = await request(app).get('/wallets/GCREATOR/royalty-stats');
     expect(res.status).toBe(200);
@@ -783,15 +785,16 @@ describe('GET /wallets/:address/portfolio', () => {
       { collection: 'COLLECTION_B' },
     ]);
 
-    // Floor prices: A=100, B=50 (lowest Active listing in each collection)
-    mockPrisma.listing.findFirst
-      .mockResolvedValueOnce({ price: '100.0000000' })   // COLLECTION_A floor
-      .mockResolvedValueOnce({ price: '50.0000000' });   // COLLECTION_B floor
+    // Floor prices: A=100 (2 owned), B=50 (2 owned)
+    mockPrisma.listing.groupBy.mockResolvedValue([
+      { collection: 'COLLECTION_A', _min: { price: '100.0000000' } },
+      { collection: 'COLLECTION_B', _min: { price: '50.0000000' } },
+    ]);
 
     const res = await request(app).get('/wallets/GWALLET/portfolio');
 
     expect(res.status).toBe(200);
-    expect(res.body.totalValue).toBe('150.0000000');
+    expect(res.body.totalValue).toBe('300.0000000');
     expect(res.body.collectionFloorPrices).toEqual({
       COLLECTION_A: '100.0000000',
       COLLECTION_B: '50.0000000',
@@ -818,7 +821,9 @@ describe('GET /wallets/:address/portfolio', () => {
     mockPrisma.stakedNFT.findMany.mockResolvedValue([]);
 
     // No Active listing exists for this collection
-    mockPrisma.listing.findFirst.mockResolvedValue(null);
+    mockPrisma.listing.groupBy.mockResolvedValue([
+      { collection: 'COLLECTION_X', _min: { price: null } },
+    ]);
 
     const res = await request(app).get('/wallets/GWALLET/portfolio');
 
@@ -844,10 +849,11 @@ describe('GET /wallets/:address/portfolio', () => {
     ]);
     mockPrisma.stakedNFT.findMany.mockResolvedValue([]);
 
-    mockPrisma.listing.findFirst
-      .mockResolvedValueOnce({ price: '10.0000000' })
-      .mockResolvedValueOnce({ price: '200.0000000' })
-      .mockResolvedValueOnce({ price: '3000.0000000' });
+    mockPrisma.listing.groupBy.mockResolvedValue([
+      { collection: 'C1', _min: { price: '10.0000000' } },
+      { collection: 'C2', _min: { price: '200.0000000' } },
+      { collection: 'C3', _min: { price: '3000.0000000' } },
+    ]);
 
     const res = await request(app).get('/wallets/GWALLET/portfolio');
 
@@ -864,15 +870,17 @@ describe('GET /wallets/:address/portfolio', () => {
       { collection: 'COLLECTION_C' },
     ]);
 
-    mockPrisma.listing.findFirst.mockResolvedValue({ price: '75.5000000' });
+    mockPrisma.listing.groupBy.mockResolvedValue([
+      { collection: 'COLLECTION_C', _min: { price: '75.5000000' } },
+    ]);
 
     const res = await request(app).get('/wallets/GWALLET/portfolio');
 
     expect(res.status).toBe(200);
-    // Floor price counted only once despite two entries in same collection
-    expect(res.body.totalValue).toBe('75.5000000');
+    // Floor price applies to each owned NFT in the collection
+    expect(res.body.totalValue).toBe('151.0000000');
     expect(res.body.ownedCount).toBe(2);
-    expect(mockPrisma.listing.findFirst).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.listing.groupBy).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -747,7 +747,11 @@ describe("buildSyncStateLedgerData", () => {
 // ── validateHashContinuity ────────────────────────────────────────────────────
 
 describe("validateHashContinuity", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockTx.listing.findMany.mockResolvedValue([]);
+    mockTx.auction.findMany.mockResolvedValue([]);
+  });
 
   it("returns true and skips RPC when lastLedgerHash is null (#244)", async () => {
     const mockServer = { getLedgers: vi.fn() } as any;
