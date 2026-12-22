@@ -1,6 +1,6 @@
 use ed25519_dalek::{Signer, SigningKey};
 use soroban_sdk::{
-    testutils::{Address as _, Ledger as _},
+    testutils::{Address as _, Events as _, Ledger as _},
     Address, BytesN, Env, String,
 };
 
@@ -409,6 +409,112 @@ fn sign_voucher(env: &Env, contract_id: &Address, voucher: &crate::MintVoucher) 
     BytesN::<64>::from_array(env, &sig.to_bytes())
 }
 
+fn hash_uri(env: &Env, uri: &String) -> BytesN<32> {
+    env.crypto().sha256(&uri.to_bytes()).into()
+}
+
+fn has_event_with_topic(events: &soroban_sdk::testutils::ContractEvents, symbol: &str) -> bool {
+    use soroban_sdk::xdr::{ContractEventBody, ScVal};
+    events.events().iter().any(|event| {
+        let ContractEventBody::V0(body) = &event.body;
+        body.topics.iter().any(|topic| {
+            if let ScVal::Symbol(value) = topic {
+                core::str::from_utf8(value.0.as_slice()).unwrap_or("") == symbol
+            } else {
+                false
+            }
+        })
+    })
+}
+
+fn initialize_for_voucher_test(env: &Env, client: &LazyMint721Client<'_>, creator: &Address) {
+    let signing_key = creator_signing_key();
+    let pubkey = BytesN::from_array(env, &signing_key.verifying_key().to_bytes());
+    client.initialize(
+        creator,
+        &pubkey,
+        &String::from_str(env, "Test NFT"),
+        &String::from_str(env, "TNFT"),
+        &1000u64,
+        &0u32,
+        &Address::generate(env),
+    );
+}
+
+#[test]
+fn redeem_rejects_negative_price() {
+    let (env, client, creator) = setup_test();
+    initialize_for_voucher_test(&env, &client, &creator);
+    let buyer = Address::generate(&env);
+    let voucher = crate::MintVoucher {
+        token_id: 1,
+        price: -1,
+        currency: Address::generate(&env),
+        uri: String::from_str(&env, "ipfs://negative-price"),
+        uri_hash: BytesN::from_array(&env, &[0; 32]),
+        valid_until: 0,
+    };
+
+    assert_eq!(
+        client.try_redeem(&buyer, &voucher, &BytesN::from_array(&env, &[0; 64])),
+        Err(Ok(Error::InvalidPrice))
+    );
+}
+
+#[test]
+fn redeem_rejects_uri_that_does_not_match_signed_hash() {
+    let (env, client, creator) = setup_test();
+    initialize_for_voucher_test(&env, &client, &creator);
+    let buyer = Address::generate(&env);
+    let signed_uri = String::from_str(&env, "ipfs://signed-uri");
+    let voucher = crate::MintVoucher {
+        token_id: 1,
+        price: 0,
+        currency: Address::generate(&env),
+        uri_hash: hash_uri(&env, &signed_uri),
+        uri: String::from_str(&env, "ipfs://different-uri"),
+        valid_until: 0,
+    };
+    let signature = sign_voucher(&env, &client.address, &voucher);
+
+    assert_eq!(
+        client.try_redeem(&buyer, &voucher, &signature),
+        Err(Ok(Error::InvalidUriHash))
+    );
+}
+
+#[test]
+fn approval_events_and_burn_match_erc721_behavior() {
+    let (env, client, creator) = setup_test();
+    initialize_for_voucher_test(&env, &client, &creator);
+    let buyer = Address::generate(&env);
+    let uri = String::from_str(&env, "ipfs://burnable-token");
+    let voucher = crate::MintVoucher {
+        token_id: 1,
+        price: 0,
+        currency: Address::generate(&env),
+        uri_hash: hash_uri(&env, &uri),
+        uri,
+        valid_until: 0,
+    };
+    let signature = sign_voucher(&env, &client.address, &voucher);
+    let token_id = client.redeem(&buyer, &voucher, &signature);
+    let approved = Address::generate(&env);
+
+    client.approve(&buyer, &approved, &token_id);
+    assert!(has_event_with_topic(&env.events().all(), "approve"));
+    client.set_approval_for_all(&buyer, &approved, &true);
+    assert!(has_event_with_topic(&env.events().all(), "appr_all"));
+
+    client.burn(&buyer, &token_id);
+    assert_eq!(
+        client.try_owner_of(&token_id),
+        Err(Ok(Error::TokenNotFound))
+    );
+    assert_eq!(client.balance_of(&buyer), 0);
+    assert_eq!(client.total_supply(), 0);
+}
+
 #[test]
 fn test_used_voucher_ttl_is_extended_on_redeem() {
     let (env, client, creator) = setup_test();
@@ -435,7 +541,7 @@ fn test_used_voucher_ttl_is_extended_on_redeem() {
         price: 0,
         currency,
         uri: String::from_str(&env, "ipfs://uri-42"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://uri-42")),
         valid_until: 0,
     };
     let sig = sign_voucher(&env, &client.address, &voucher);

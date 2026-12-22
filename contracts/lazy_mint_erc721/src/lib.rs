@@ -14,9 +14,10 @@
 //! because each collection is a unique deployed contract address — a voucher
 //! for collection A cannot be replayed into collection B.
 //!
-//! # Payment
-//! Accepts any Stellar Asset Contract (SAC) token.  Pass the SAC address for
-//! XLM or any USDC/custom asset.  Price = 0 means free mint.
+//! # Payment and metadata validation
+//! Accepts any Stellar Asset Contract (SAC) token. Pass the SAC address for
+//! XLM or any USDC/custom asset. Price = 0 means free mint; negative prices
+//! are rejected. The URI must hash to the signed `uri_hash`.
 #![no_std]
 #![allow(clippy::too_many_arguments, deprecated)]
 
@@ -48,6 +49,8 @@ pub enum Error {
     InvalidSignature = 10,
     /// royalty_bps must be ≤ 10 000 (100%).
     InvalidRoyalty = 11,
+    InvalidPrice = 12,
+    InvalidUriHash = 13,
 }
 
 // ─── Data types ───────────────────────────────────────────────────────────────
@@ -168,6 +171,10 @@ impl LazyMint721 {
         Self::extend_instance_ttl(&env);
         buyer.require_auth();
 
+        if voucher.price < 0 {
+            return Err(Error::InvalidPrice);
+        }
+
         // 1. Expiry check
         if voucher.valid_until != 0 && (env.ledger().sequence() as u64) > voucher.valid_until {
             return Err(Error::VoucherExpired);
@@ -206,6 +213,11 @@ impl LazyMint721 {
             .ok_or(Error::NotInitialized)?;
         let digest = Self::_voucher_digest(&env, &voucher);
         Self::verify_signature_or_panic(&env, &pubkey, &digest, &signature);
+
+        let uri_hash: BytesN<32> = env.crypto().sha256(&voucher.uri.to_bytes()).into();
+        if uri_hash != voucher.uri_hash {
+            return Err(Error::InvalidUriHash);
+        }
 
         // 5. Payment  (skip when price == 0)
         if voucher.price > 0 {
@@ -309,6 +321,8 @@ impl LazyMint721 {
         env.storage()
             .persistent()
             .extend_ttl(&DataKey::Approved(token_id), 50_000, 100_000);
+        env.events()
+            .publish((symbol_short!("approve"), owner), (approved, token_id));
         Ok(())
     }
 
@@ -318,6 +332,55 @@ impl LazyMint721 {
         let key = DataKey::ApprovedForAll(owner.clone(), operator.clone());
         env.storage().persistent().set(&key, &approved);
         env.storage().persistent().extend_ttl(&key, 50_000, 100_000);
+        env.events()
+            .publish((symbol_short!("appr_all"), owner), (operator, approved));
+    }
+
+    pub fn burn(env: Env, spender: Address, token_id: u64) -> Result<(), Error> {
+        Self::extend_instance_ttl(&env);
+        spender.require_auth();
+        let owner: Address = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Owner(token_id))
+            .ok_or(Error::TokenNotFound)?;
+        if spender != owner {
+            Self::_check_approved(&env, &spender, &owner, token_id)?;
+        }
+
+        let balance: u64 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::BalanceOf(owner.clone()))
+            .unwrap_or(0);
+        env.storage().persistent().set(
+            &DataKey::BalanceOf(owner.clone()),
+            &balance.saturating_sub(1),
+        );
+        env.storage().persistent().extend_ttl(
+            &DataKey::BalanceOf(owner.clone()),
+            TTL_THRESHOLD,
+            TTL_BUMP,
+        );
+        env.storage().persistent().remove(&DataKey::Owner(token_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::TokenUri(token_id));
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Approved(token_id));
+
+        let supply: u64 = env
+            .storage()
+            .instance()
+            .get(&DataKey::TotalSupply)
+            .unwrap_or(0);
+        env.storage()
+            .instance()
+            .set(&DataKey::TotalSupply, &supply.saturating_sub(1));
+        env.events()
+            .publish((symbol_short!("burn"), owner), token_id);
+        Ok(())
     }
 
     // ── View functions ────────────────────────────────────────────────────
