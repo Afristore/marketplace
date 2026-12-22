@@ -98,6 +98,10 @@ fn sign_voucher(env: &Env, contract_id: &Address, voucher: &MintVoucher1155) -> 
     BytesN::<64>::from_array(env, &sig_bytes)
 }
 
+fn hash_uri(env: &Env, uri: &String) -> BytesN<32> {
+    env.crypto().sha256(&uri.to_bytes()).into()
+}
+
 #[test]
 fn test_redeem_fails_unregistered_edition() {
     let (env, client, _contract_id, _creator, _creator_pubkey) = setup_env();
@@ -116,6 +120,56 @@ fn test_redeem_fails_unregistered_edition() {
     env.mock_all_auths();
     let res = client.try_redeem(&buyer, &voucher, &1, &signature);
     assert_eq!(res, Err(Ok(Error::EditionNotRegistered)));
+}
+
+#[test]
+fn redeem_rejects_negative_price() {
+    let (env, client, _contract_id, _creator, _) = setup_env();
+    env.mock_all_auths();
+    let buyer = Address::generate(&env);
+    let voucher = MintVoucher1155 {
+        token_id: 1,
+        buyer_quota: 10,
+        price_per_unit: -1,
+        currency: Address::generate(&env),
+        uri: String::from_str(&env, "ipfs://negative-price"),
+        uri_hash: BytesN::from_array(&env, &[0; 32]),
+        valid_until: 0,
+    };
+
+    assert_eq!(
+        client.try_redeem(
+            &buyer,
+            &voucher,
+            &1u128,
+            &BytesN::from_array(&env, &[0; 64])
+        ),
+        Err(Ok(Error::InvalidPrice))
+    );
+}
+
+#[test]
+fn redeem_rejects_uri_that_does_not_match_signed_hash() {
+    let (env, client, contract_id, _creator, _) = setup_env();
+    env.mock_all_auths();
+    client.register_edition(&1, &10u128);
+    let buyer = Address::generate(&env);
+    let signed_uri = String::from_str(&env, "ipfs://signed-uri");
+    let voucher = MintVoucher1155 {
+        token_id: 1,
+        buyer_quota: 10,
+        price_per_unit: 0,
+        currency: Address::generate(&env),
+        uri_hash: hash_uri(&env, &signed_uri),
+        uri: String::from_str(&env, "ipfs://different-uri"),
+        valid_until: 0,
+    };
+    let signature = sign_voucher(&env, &contract_id, &voucher);
+
+    assert_eq!(
+        client.try_redeem(&buyer, &voucher, &1u128, &signature),
+        Err(Ok(Error::InvalidUriHash))
+    );
 }
 
 #[test]
@@ -204,7 +258,7 @@ fn instance_ttl_is_extended_on_redeem() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://t1"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://t1")),
         valid_until: 0,
     };
     let sig_1 = sign_voucher(&env, &contract_id, &voucher_1);
@@ -218,7 +272,7 @@ fn instance_ttl_is_extended_on_redeem() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://t2"),
-        uri_hash: BytesN::from_array(&env, &[2u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://t2")),
         valid_until: 0,
     };
     let sig_2 = sign_voucher(&env, &contract_id, &voucher_2);
@@ -240,7 +294,7 @@ fn persistent_total_supply_ttl_is_extended_on_redeem() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://t1"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://t1")),
         valid_until: 0,
     };
     let sig = sign_voucher(&env, &contract_id, &voucher);
@@ -273,7 +327,7 @@ fn persistent_balance_from_ttl_is_extended_on_transfer() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://t1"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://t1")),
         valid_until: 0,
     };
     let sig = sign_voucher(&env, &contract_id, &voucher);
@@ -388,7 +442,7 @@ fn test_wrong_signature_format_returns_proper_error() {
         price_per_unit: 75i128,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://test-uri-2"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://test-uri-2")),
         valid_until: u64::MAX,
     };
 
@@ -655,7 +709,7 @@ fn burn_with_missing_total_supply_key_returns_zero_not_amount() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://uri"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://uri")),
         valid_until: 0,
     };
     let sig = sign_voucher(&env, &contract_id, &voucher);
@@ -712,7 +766,7 @@ fn test_multi_step_redemption_up_to_buyer_quota_boundary_issue_1099() {
         price_per_unit: 0,
         currency: Address::generate(&env),
         uri: String::from_str(&env, "ipfs://uri"),
-        uri_hash: BytesN::from_array(&env, &[1u8; 32]),
+        uri_hash: hash_uri(&env, &String::from_str(&env, "ipfs://uri")),
         valid_until: 0,
     };
     let sig = sign_voucher(&env, &contract_id, &voucher);

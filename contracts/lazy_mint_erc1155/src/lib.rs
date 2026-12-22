@@ -4,6 +4,7 @@
 //! `buyer_quota` and `price_per_unit`. A buyer can call `redeem` multiple
 //! times for the same token_id as long as their cumulative amount stays ≤
 //! `buyer_quota`.  This mirrors edition-based lazy drops.
+//! Negative prices are rejected, and the URI must hash to the signed `uri_hash`.
 //!
 //! Signed digest:
 //!   sha256(token_id ‖ buyer_quota ‖ price_per_unit ‖ valid_until ‖ uri_hash ‖ currency_xdr)
@@ -37,6 +38,8 @@ pub enum Error {
     AmountTooLarge = 14,
     /// royalty_bps must be ≤ 10 000 (100%).
     InvalidRoyalty = 15,
+    InvalidPrice = 16,
+    InvalidUriHash = 17,
 }
 
 // ─── Data types ───────────────────────────────────────────────────────────────
@@ -144,6 +147,10 @@ impl LazyMint1155 {
         let amount_i128 = i128::try_from(amount).map_err(|_| Error::AmountTooLarge)?;
         buyer.require_auth();
 
+        if voucher.price_per_unit < 0 {
+            return Err(Error::InvalidPrice);
+        }
+
         // 1. Expiry check against ledger timestamp / sequence before verifying Ed25519 signature
         if voucher.valid_until != 0
             && (env.ledger().timestamp() > voucher.valid_until
@@ -185,6 +192,11 @@ impl LazyMint1155 {
         let digest = Self::_voucher_digest(&env, &voucher);
         // Signature verification with proper error handling
         Self::verify_signature_or_panic(&env, &pubkey, &digest, &signature);
+
+        let uri_hash: BytesN<32> = env.crypto().sha256(&voucher.uri.to_bytes()).into();
+        if uri_hash != voucher.uri_hash {
+            return Err(Error::InvalidUriHash);
+        }
 
         // 5. Payment
         if voucher.price_per_unit > 0 {
