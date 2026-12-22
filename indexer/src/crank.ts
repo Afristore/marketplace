@@ -253,6 +253,25 @@ export async function bumpContractTtl(
   await bumpContractTtls([contractId], crankKeypair, server);
 }
 
+const TX_POLL_MAX_ATTEMPTS = 30;
+const TX_POLL_INTERVAL_MS = 1000;
+
+async function waitForTransaction(
+  server: rpc.Server,
+  txHash: string,
+  maxAttempts = TX_POLL_MAX_ATTEMPTS,
+  intervalMs = TX_POLL_INTERVAL_MS,
+): Promise<rpc.Api.GetTransactionResponse | null> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const txResult = await server.getTransaction(txHash);
+    if (txResult.status !== rpc.Api.GetTransactionStatus.NOT_FOUND) {
+      return txResult;
+    }
+    await new Promise((r) => setTimeout(r, intervalMs));
+  }
+  return null;
+}
+
 async function submitTtlBatch(
   contractIds: string[],
   crankKeypair: Keypair,
@@ -320,10 +339,10 @@ async function submitTtlBatch(
     }
 
     // Poll for completion
-    let txResult = await server.getTransaction(submitResult.hash);
-    while (txResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-      await new Promise((r) => setTimeout(r, 1000));
-      txResult = await server.getTransaction(submitResult.hash);
+    const txResult = await waitForTransaction(server, submitResult.hash);
+    if (!txResult) {
+      log.error('TTL bump confirmation timed out', { contractIds, txHash: submitResult.hash });
+      return failed;
     }
 
     if (txResult.status === rpc.Api.GetTransactionStatus.SUCCESS) {
@@ -614,10 +633,9 @@ export async function triggerLiquidation(
       }
 
       // Poll for completion
-      let txResult = await server.getTransaction(submitResult.hash);
-      while (txResult.status === rpc.Api.GetTransactionStatus.NOT_FOUND) {
-        await new Promise((r) => setTimeout(r, Math.min(retryDelayMs, 1000)));
-        txResult = await server.getTransaction(submitResult.hash);
+      const txResult = await waitForTransaction(server, submitResult.hash, TX_POLL_MAX_ATTEMPTS, Math.min(retryDelayMs, TX_POLL_INTERVAL_MS));
+      if (!txResult) {
+        throw new Error(`Transaction confirmation timed out after ${TX_POLL_MAX_ATTEMPTS} attempts`);
       }
 
       if (txResult.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
@@ -695,7 +713,11 @@ export async function updatePositionHealthFactors(
     }
 
     const now = options?.nowSecs ?? Math.floor(Date.now() / 1000);
-    const updates: Array<{ positionId: bigint; healthFactor: string; belowThreshold: boolean }> = [];
+   const updates: Array<{
+      positionId: bigint;
+      healthFactor: string | null;
+      belowThreshold: boolean;
+    }> = [];
     const liquidationQueue: LiquidationCandidate[] = [];
 
     const server = options?.server || rpcServer;
@@ -851,7 +873,19 @@ export async function runCrank() {
         ],
         crankKeypair,
       );
-
+      
+      const expiredAuctions = await prisma.auction.updateMany({
+        where: {
+          status: 'Active',
+          endTime: { lte: BigInt(Math.floor(Date.now() / 1000)) },
+        },
+        data: { status: 'Finalized' },
+      });
+      
+      if (expiredAuctions.count > 0) {
+        log.info('Finalized expired auctions', { count: expiredAuctions.count });
+      }
+      
       await updatePositionHealthFactors(crankKeypair);
     } catch (err) {
       log.error('Error during crank iteration', { err });

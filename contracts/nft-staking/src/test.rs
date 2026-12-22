@@ -1051,7 +1051,7 @@ fn test_init_twice_fails_and_preserves_config() {
     assert_eq!(staking.get_reward_rate(), 1_000_000i128);
 }
 
-/// Zero and negative reward rates are rejected with `InvalidDuration`.
+/// Zero and negative reward rates are rejected with `InvalidRewardRate`.
 #[test]
 fn test_init_rejects_non_positive_reward_rate() {
     let (env, staking) = setup_uninitialized();
@@ -1064,7 +1064,7 @@ fn test_init_rejects_non_positive_reward_rate() {
             .try_init(&admin, &nft, &reward_token, &rate)
             .unwrap_err()
             .unwrap();
-        assert_eq!(err, StakingError::InvalidDuration.into());
+        assert_eq!(err, StakingError::InvalidRewardRate.into());
     }
     assert_eq!(staking.get_admin(), None);
 }
@@ -2223,4 +2223,111 @@ fn test_unstake_erc1155_rejects_zero_amount() {
         .get_staked_position(&user, &collection, &0)
         .is_some());
     assert_eq!(erc1155_balance(&env, &collection, &staking.address, 0), 4);
+}
+
+#[test]
+fn test_update_reward_rate_checkpoints_accrued_rewards() {
+    let (env, staking, user, collection, _admin) = setup_with_mock();
+    mint_token(&env, &collection, &user, 1);
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = 1_000;
+    });
+    staking.stake_erc721(&user, &collection, &1);
+
+    // 10 seconds at REWARD_RATE (1_000_000) = 10_000_000
+    env.ledger().with_mut(|li| {
+        li.timestamp = 1_010;
+    });
+    assert_eq!(staking.calculate_rewards(&user), 10_000_000);
+
+    // Update rate to 2_500_000; prior 10_000_000 must be checkpointed
+    staking.update_reward_rate(&2_500_000);
+    assert_eq!(staking.get_reward_rate(), 2_500_000);
+
+    // 4 more seconds at 2_500_000 = 10_000_000 => 20_000_000 total
+    env.ledger().with_mut(|li| {
+        li.timestamp = 1_014;
+    });
+    assert_eq!(staking.calculate_rewards(&user), 20_000_000);
+}
+
+#[test]
+fn test_update_reward_rate_validates_rate_and_auth() {
+    let (env, staking, _admin, _user1, _user2) = setup();
+
+    let zero_err = staking.try_update_reward_rate(&0).unwrap_err().unwrap();
+    assert_eq!(zero_err, StakingError::InvalidDuration.into());
+
+    let high_err = staking
+        .try_update_reward_rate(&(1_000_000_000_000_000 + 1))
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(high_err, StakingError::RewardRateTooHigh.into());
+
+    env.mock_auths(&[]);
+    let auth_err = staking.try_update_reward_rate(&500);
+    assert!(auth_err.is_err());
+}
+
+#[test]
+fn test_withdraw_rewards_transfers_and_validates() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let recipient = Address::generate(&env);
+    let nft = Address::generate(&env);
+    let token_admin = Address::generate(&env);
+    let reward_token = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+
+    let staking_id = env.register_contract(None, crate::NftStaking);
+    let staking = NftStakingClient::new(&env, &staking_id);
+    staking.init(&admin, &nft, &reward_token, &1_000_000i128);
+
+    StellarAssetClient::new(&env, &reward_token).mint(&staking_id, &5_000);
+
+    // Invalid amount rejected
+    let zero_err = staking
+        .try_withdraw_rewards(&recipient, &0)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(zero_err, StakingError::InvalidAmount.into());
+
+    // Insufficient balance rejected
+    let low_err = staking
+        .try_withdraw_rewards(&recipient, &6_000)
+        .unwrap_err()
+        .unwrap();
+    assert_eq!(low_err, StakingError::InsufficientRewardBalance.into());
+
+    // Valid withdrawal transfers tokens
+    staking.withdraw_rewards(&recipient, &3_000);
+    let tc = TokenClient::new(&env, &reward_token);
+    assert_eq!(tc.balance(&recipient), 3_000);
+    assert_eq!(tc.balance(&staking_id), 2_000);
+
+    // Non-admin rejected
+    env.mock_auths(&[]);
+    assert!(staking.try_withdraw_rewards(&recipient, &1_000).is_err());
+}
+
+#[test]
+fn test_ttl_extended_on_total_staked_and_reward_config_reads() {
+    use crate::storage::{DataKey, LEDGER_TTL_BUMP};
+    use soroban_sdk::testutils::storage::Persistent as _;
+
+    let (env, staking, _admin, _user1, _user2) = setup();
+    env.ledger().with_mut(|li| {
+        li.sequence_number += 350_000;
+    });
+
+    assert_eq!(staking.get_reward_rate(), 1_000_000);
+    assert_eq!(staking.total_staked(), 0);
+
+    env.as_contract(&staking.address, || {
+        assert!(env.storage().persistent().get_ttl(&DataKey::RewardConfig) >= LEDGER_TTL_BUMP);
+    });
 }

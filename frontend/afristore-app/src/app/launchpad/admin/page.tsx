@@ -15,6 +15,7 @@ import { useLaunchpadCollections } from "@/hooks/useLaunchpad";
 import { useToast } from "@/components/ToastProvider";
 import { useTransientErrorToast } from "@/hooks/useTransientErrorToast";
 import { getReadableErrorMessage } from "@/lib/errors";
+import { MAX_BPS, parseWholeBps } from "@/lib/basis-points";
 import {
   Shield,
   Settings,
@@ -102,9 +103,12 @@ export default function LaunchpadAdminPage() {
       return;
     }
 
-    const feeBps = parseInt(rawBps, 10);
-    if (isNaN(feeBps) || feeBps < 0 || feeBps > 10000) {
-      setLocalError("Fee BPS must be a number between 0 and 10000 (max 100%).");
+    // Whole numbers only: parseInt would accept "5.5" as 5 and "500abc" as 500.
+    const feeBps = parseWholeBps(rawBps, MAX_BPS);
+    if (feeBps === null) {
+      setLocalError(
+        "Fee BPS must be a whole number between 0 and 10000 (max 100%), with no decimals or other characters.",
+      );
       return;
     }
 
@@ -382,6 +386,8 @@ export default function LaunchpadAdminPage() {
                     placeholder="500"
                     min="0"
                     max="10000"
+                    step="1"
+                    inputMode="numeric"
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:border-terracotta-500 focus:outline-none"
                   />
                   <p className="text-xs text-gray-500 mt-1">

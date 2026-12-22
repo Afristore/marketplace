@@ -35,6 +35,7 @@ const RPC_URL =
 const CONTRACT_ID = process.env.MARKETPLACE_CONTRACT_ID || "";
 const LAUNCHPAD_CONTRACT_ID = process.env.LAUNCHPAD_CONTRACT_ID || "";
 const STAKING_CONTRACT_ID = process.env.STAKING_CONTRACT_ID || "";
+const LENDING_CONTRACT_ID = process.env.LENDING_CONTRACT_ID || "";
 const POLL_INTERVAL = parseInt(process.env.POLL_INTERVAL_MS || "5000");
 
 // Stay this many ledgers behind the network tip to avoid requesting ledgers that
@@ -51,7 +52,7 @@ let consecutiveErrors = 0;
 let shuttingDown = false;
 
 function getContractIds(): string[] {
-  return [CONTRACT_ID, LAUNCHPAD_CONTRACT_ID, STAKING_CONTRACT_ID].filter(
+  return [CONTRACT_ID, LAUNCHPAD_CONTRACT_ID, STAKING_CONTRACT_ID, LENDING_CONTRACT_ID].filter(
     Boolean,
   );
 }
@@ -137,7 +138,7 @@ const server = new rpc.Server(RPC_URL);
  */
 export async function revertLedgers(safeAtLedger: number): Promise<void> {
   log.warn("Reorg: rolling back", { safeAtLedger });
-  await prisma.$transaction(async (tx) => {
+  const { dirtyListingIds, dirtyAuctionIds } = await prisma.$transaction(async (tx) => {
     // Read lending collateral changes from the events before they are deleted,
     // so positions can be reverted to their collateral at the safe checkpoint.
     const collateralAdded = await collateralAddedAfter(tx, safeAtLedger);
@@ -159,94 +160,11 @@ export async function revertLedgers(safeAtLedger: number): Promise<void> {
       select: { listingId: true },
     });
 
-    // Fetch canonical state from the contract for each dirty listing
-    for (const { listingId } of dirtyListings) {
-      try {
-        const chainListing = await fetchListingFromChain(listingId);
-        if (chainListing && chainListing.artist) {
-          // Update with canonical on-chain state
-          await tx.listing.update({
-            where: { listingId },
-            data: {
-              artist: chainListing.artist.toString(),
-              owner: chainListing.owner ? chainListing.owner.toString() : null,
-              price: chainListing.price.toString(),
-              currency: chainListing.currency.toString(),
-              collection: chainListing.collection.toString(),
-              nftTokenId: BigInt(chainListing.token_id),
-              token: chainListing.token.toString(),
-              status: chainListing.owner ? "Sold" : "Active",
-              recipients: chainListing.recipients.map((r: any) => ({
-                address: r.address.toString(),
-                percentage: Number(r.percentage),
-              })),
-              updatedAtLedger: safeAtLedger,
-            },
-          });
-          log.info("Reorg: reverted listing to canonical on-chain state", { listingId });
-        } else {
-          // Listing doesn't exist on chain or is invalid — mark as Cancelled
-          await tx.listing.update({
-            where: { listingId },
-            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
-          });
-          log.warn("Reorg: listing not found on chain, marked as Cancelled", { listingId });
-        }
-      } catch (err) {
-        // On error, conservatively mark as Cancelled to prevent corrupted state
-        log.error("Reorg: failed to fetch listing from chain", { listingId, err });
-        await tx.listing.update({
-          where: { listingId },
-          data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
-        });
-      }
-    }
-
     // Handle auctions that were updated after the safe checkpoint
     const dirtyAuctions = await tx.auction.findMany({
       where: { updatedAtLedger: { gt: safeAtLedger } },
       select: { auctionId: true },
     });
-
-    for (const { auctionId } of dirtyAuctions) {
-      try {
-        const chainAuction = await fetchAuctionFromChain(auctionId);
-        if (chainAuction && chainAuction.creator) {
-          await tx.auction.update({
-            where: { auctionId },
-            data: {
-              creator: chainAuction.creator.toString(),
-              collection: chainAuction.collection.toString(),
-              nftTokenId: BigInt(chainAuction.token_id),
-              token: chainAuction.token.toString(),
-              reservePrice: chainAuction.reserve_price.toString(),
-              highestBid: chainAuction.highest_bid?.toString() || "0",
-              highestBidder: chainAuction.highest_bidder?.toString() || null,
-              endTime: BigInt(chainAuction.end_time),
-              status: "Active",
-              recipients: chainAuction.recipients.map((r: any) => ({
-                address: r.address.toString(),
-                percentage: Number(r.percentage),
-              })),
-              updatedAtLedger: safeAtLedger,
-            },
-          });
-          log.info("Reorg: reverted auction to canonical on-chain state", { auctionId });
-        } else {
-          await tx.auction.update({
-            where: { auctionId },
-            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
-          });
-          log.warn("Reorg: auction not found on chain, marked as Cancelled", { auctionId });
-        }
-      } catch (err) {
-        log.error("Reorg: failed to fetch auction from chain", { auctionId, err });
-        await tx.auction.update({
-          where: { auctionId },
-          data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
-        });
-      }
-    }
 
     // Handle offers that were updated after the safe checkpoint
     // Offers are more complex — delete offers created after safe ledger
@@ -288,7 +206,113 @@ export async function revertLedgers(safeAtLedger: number): Promise<void> {
       where: { id: 1 },
       data: { lastLedger: safeAtLedger, lastLedgerHash: null },
     });
+
+    return {
+      dirtyListingIds: dirtyListings.map((l: any) => l.listingId),
+      dirtyAuctionIds: dirtyAuctions.map((a: any) => a.auctionId),
+    };
   });
+
+  // Fetch canonical state from chain outside DB transactions.
+  const listingStates = await Promise.all(
+    dirtyListingIds.map(async (listingId: bigint) => {
+      try {
+        return { listingId, chainListing: await fetchListingFromChain(listingId), error: null as unknown };
+      } catch (err) {
+        return { listingId, chainListing: null, error: err as unknown };
+      }
+    }),
+  );
+  const auctionStates = await Promise.all(
+    dirtyAuctionIds.map(async (auctionId: bigint) => {
+      try {
+        return { auctionId, chainAuction: await fetchAuctionFromChain(auctionId), error: null as unknown };
+      } catch (err) {
+        return { auctionId, chainAuction: null, error: err as unknown };
+      }
+    }),
+  );
+
+  if (listingStates.length > 0 || auctionStates.length > 0) {
+    await prisma.$transaction(async (tx) => {
+      for (const { listingId, chainListing, error } of listingStates) {
+        if (error) {
+          log.error("Reorg: failed to fetch listing from chain", { listingId, err: error });
+          await tx.listing.update({
+            where: { listingId },
+            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
+          });
+          continue;
+        }
+        if (chainListing && chainListing.artist) {
+          await tx.listing.update({
+            where: { listingId },
+            data: {
+              artist: chainListing.artist.toString(),
+              owner: chainListing.owner ? chainListing.owner.toString() : null,
+              price: chainListing.price.toString(),
+              currency: chainListing.currency.toString(),
+              collection: chainListing.collection.toString(),
+              nftTokenId: BigInt(chainListing.token_id),
+              token: chainListing.token.toString(),
+              status: chainListing.owner ? "Sold" : "Active",
+              recipients: chainListing.recipients.map((r: any) => ({
+                address: r.address.toString(),
+                percentage: Number(r.percentage),
+              })),
+              updatedAtLedger: safeAtLedger,
+            },
+          });
+          log.info("Reorg: reverted listing to canonical on-chain state", { listingId });
+        } else {
+          await tx.listing.update({
+            where: { listingId },
+            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
+          });
+          log.warn("Reorg: listing not found on chain, marked as Cancelled", { listingId });
+        }
+      }
+
+      for (const { auctionId, chainAuction, error } of auctionStates) {
+        if (error) {
+          log.error("Reorg: failed to fetch auction from chain", { auctionId, err: error });
+          await tx.auction.update({
+            where: { auctionId },
+            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
+          });
+          continue;
+        }
+        if (chainAuction && chainAuction.creator) {
+          await tx.auction.update({
+            where: { auctionId },
+            data: {
+              creator: chainAuction.creator.toString(),
+              collection: chainAuction.collection.toString(),
+              nftTokenId: BigInt(chainAuction.token_id),
+              token: chainAuction.token.toString(),
+              reservePrice: chainAuction.reserve_price.toString(),
+              highestBid: chainAuction.highest_bid?.toString() || "0",
+              highestBidder: chainAuction.highest_bidder?.toString() || null,
+              endTime: BigInt(chainAuction.end_time),
+              status: "Active",
+              recipients: chainAuction.recipients.map((r: any) => ({
+                address: r.address.toString(),
+                percentage: Number(r.percentage),
+              })),
+              updatedAtLedger: safeAtLedger,
+            },
+          });
+          log.info("Reorg: reverted auction to canonical on-chain state", { auctionId });
+        } else {
+          await tx.auction.update({
+            where: { auctionId },
+            data: { status: "Cancelled", updatedAtLedger: safeAtLedger },
+          });
+          log.warn("Reorg: auction not found on chain, marked as Cancelled", { auctionId });
+        }
+      }
+    });
+  }
 
   // Invalidate cached data that may be stale after the rollback
   if (redis && redis.isReady) {
@@ -713,7 +737,7 @@ export async function applyDecodedEvents(decodedEvents: any[], tx: any) {
         ],
         skipDuplicates: true,
       });
-      await processEvent(event, tx, true);
+      await processEvent(event, tx, true, (event as any).__prefetched);
     });
     if (ok) applied.push(event);
   }
@@ -882,15 +906,22 @@ export async function processEvents(events: any[], tx?: any): Promise<any[]> {
   const applied: any[] = [];
   for (let i = 0; i < events.length; i++) {
     const event = events[i];
+    let prefetched: any;
+    try {
+      const map = await prefetchEventData([event]);
+      prefetched = map.get(0);
+    } catch (err) {
+      log.error('Failed to prefetch event data', { eventType: event?.eventType, listingId: event?.listingId, err });
+    }
     if (tx) {
       const ok = await applyEventIsolated(event, tx, `ev_${i}`, () =>
-        processEvent(event, tx),
+        processEvent(event, tx, false, prefetched),
       );
       if (ok) applied.push(event);
       continue;
     }
     try {
-      await prisma.$transaction((client: any) => processEvent(event, client));
+      await prisma.$transaction((client: any) => processEvent(event, client, false, prefetched));
       applied.push(event);
     } catch (err) {
       if (!isDataError(err)) throw err;
@@ -918,6 +949,11 @@ export async function indexEventBatch(
   maxLedger: number,
   latestHash: string | null,
 ): Promise<{ updatedState: any; newEvents: any[] }> {
+  const prefetched = await prefetchEventData(decodedEvents);
+  for (let i = 0; i < decodedEvents.length; i++) {
+    const p = prefetched.get(i);
+    if (p) (decodedEvents[i] as any).__prefetched = p;
+  }
   return prisma.$transaction(async (tx) => {
     const toInsert = await applyDecodedEvents(decodedEvents, tx);
     const updated = await tx.syncState.update({
@@ -938,7 +974,67 @@ async function withTransaction<T>(
   return tx ? work(tx) : prisma.$transaction((client) => work(client));
 }
 
-export async function processEvent(event: any, tx?: any, skipInsert = false) {
+type PrefetchedEventData = {
+  chainListing?: any | null;
+  chainAuction?: any | null;
+  metadata?: { category: string | null; title: string | null; description: string | null; artistName: string | null; metadataCid: string | null } | null;
+};
+
+async function prefetchListingData(listingId: bigint, collection: string, nftTokenId: bigint): Promise<PrefetchedEventData> {
+  const chainListing = await fetchListingFromChain(listingId);
+  const resolvedCollection = chainListing?.collection?.toString?.() || collection;
+  const resolvedTokenId = chainListing?.token_id !== undefined ? BigInt(chainListing.token_id) : nftTokenId;
+  const metadataCid = resolvedCollection && resolvedTokenId !== undefined
+    ? await fetchTokenUri(resolvedCollection, resolvedTokenId)
+    : null;
+  const meta = await resolveListingMetadata(metadataCid);
+  return {
+    chainListing,
+    metadata: {
+      category: meta?.category ?? null,
+      title: meta?.title ?? null,
+      description: meta?.description ?? null,
+      artistName: meta?.artistName ?? null,
+      metadataCid,
+    },
+  };
+}
+
+async function prefetchAuctionData(auctionId: bigint, collection: string, nftTokenId: bigint): Promise<PrefetchedEventData> {
+  const chainAuction = await fetchAuctionFromChain(auctionId);
+  const resolvedCollection = chainAuction?.collection?.toString?.() || collection;
+  const resolvedTokenId = chainAuction?.token_id !== undefined ? BigInt(chainAuction.token_id) : nftTokenId;
+  const metadataCid = resolvedCollection && resolvedTokenId !== undefined
+    ? await fetchTokenUri(resolvedCollection, resolvedTokenId)
+    : null;
+  return { chainAuction, metadata: { category: null, title: null, description: null, artistName: null, metadataCid } };
+}
+
+export async function prefetchEventData(events: any[]): Promise<Map<number, PrefetchedEventData>> {
+  const prefetched = new Map<number, PrefetchedEventData>();
+  await Promise.all(
+    events.map(async (event, index) => {
+      try {
+        if (event.eventType === 'LISTING_CREATED') {
+          const data = event.data || {};
+          const collection = data.collection?.toString?.() || data.collection || '';
+          const nftTokenId = BigInt(data.token_id ?? 0);
+          prefetched.set(index, await prefetchListingData(BigInt(event.listingId), collection, nftTokenId));
+        } else if (event.eventType === 'AUCTION_CREATED') {
+          const data = event.data || {};
+          const collection = data.collection?.toString?.() || data.collection || '';
+          const nftTokenId = BigInt(data.token_id ?? 0);
+          prefetched.set(index, await prefetchAuctionData(BigInt(event.listingId), collection, nftTokenId));
+        }
+      } catch (err) {
+        log.error('Failed to prefetch event data', { eventType: event.eventType, listingId: event.listingId, err });
+      }
+    }),
+  );
+  return prefetched;
+}
+
+export async function processEvent(event: any, tx?: any, skipInsert = false, prefetched?: PrefetchedEventData) {
   const { eventType, listingId, actor, ledgerSequence, data } = event;
 
   const db = tx ?? prisma;
@@ -1072,7 +1168,7 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
 
   switch (eventType) {
     case "LISTING_CREATED": {
-      let chainListing = await fetchListingFromChain(listingId);
+      let chainListing = prefetched?.chainListing ?? (await fetchListingFromChain(listingId));
       if (chainListing && !chainListing.artist) {
         chainListing = null;
       }
@@ -1104,8 +1200,8 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
             percentage: Number(r.percentage),
           }));
 
-      const metadataCid = await fetchTokenUri(collection, nftTokenId);
-      const meta = await resolveListingMetadata(metadataCid);
+      const metadataCid = prefetched?.metadata?.metadataCid ?? await fetchTokenUri(collection, nftTokenId);
+      const meta = prefetched?.metadata ?? await resolveListingMetadata(metadataCid);
       const category = meta?.category ?? null;
       const title = meta?.title ?? null;
       const description = meta?.description ?? null;
@@ -1193,7 +1289,7 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
     }
 
     case "AUCTION_CREATED": {
-      let chainAuction = await fetchAuctionFromChain(listingId);
+      let chainAuction = prefetched?.chainAuction ?? (await fetchAuctionFromChain(listingId));
       if (chainAuction && !chainAuction.creator) {
         chainAuction = null;
       }
@@ -1223,7 +1319,7 @@ export async function processEvent(event: any, tx?: any, skipInsert = false) {
           }))
         : [];
 
-      const metadataCid = await fetchTokenUri(collection, nftTokenId);
+      const metadataCid = prefetched?.metadata?.metadataCid ?? await fetchTokenUri(collection, nftTokenId);
 
       await db.auction.upsert({
         where: { auctionId: listingId },

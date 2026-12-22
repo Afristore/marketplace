@@ -17,6 +17,8 @@ pub enum StakingError {
     InsufficientRewardBalance = 11,
     RewardRateTooHigh = 12,
     InvalidAmount = 13,
+    /// The configured reward rate must be strictly positive.
+    InvalidRewardRate = 14,
 }
 
 #[contracttype]

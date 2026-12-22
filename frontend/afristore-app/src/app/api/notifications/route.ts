@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { INDEXER_API_PREFIX } from "@/lib/indexer-url";
 
 const INDEXER_URL = (
   process.env.NEXT_PUBLIC_INDEXER_URL ?? "http://localhost:4000"
@@ -16,7 +17,9 @@ export async function GET(request: Request) {
   }
 
   try {
-    const res = await fetch(`${INDEXER_URL}/wallets/${address}/activity?limit=20`);
+    const res = await fetch(
+      `${INDEXER_URL}${INDEXER_API_PREFIX}/wallets/${encodeURIComponent(address)}/activity?limit=20`,
+    );
     if (!res.ok) {
       return NextResponse.json(
         { notifications: [], unread_count: 0 },

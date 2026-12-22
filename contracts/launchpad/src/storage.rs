@@ -26,11 +26,11 @@ pub fn get_admin(env: &Env) -> Option<Address> {
     env.storage().instance().get(&DataKey::Admin)
 }
 
-pub fn set_platform_fee(env: &Env, receiver: &Address, bps: u32) {
+pub fn set_platform_fee(env: &Env, receiver: &Address, fee: u32) {
     env.storage()
         .instance()
         .set(&DataKey::PlatformFeeReceiver, receiver);
-    env.storage().instance().set(&DataKey::PlatformFeeBps, &bps);
+    env.storage().instance().set(&DataKey::PlatformFeeBps, &fee);
 }
 
 pub fn get_platform_fee(env: &Env) -> (Address, u32) {
@@ -163,7 +163,7 @@ pub fn all_collections(env: &Env) -> Vec<CollectionRecord> {
 pub fn collections_paginated(env: &Env, start: u64, limit: u64) -> Vec<CollectionRecord> {
     let count = collection_count(env);
     let mut result = Vec::new(env);
-    let end = (start + limit).min(count);
+    let end = start.saturating_add(limit).min(count);
     let mut i = start;
 
     while i < end {
@@ -235,12 +235,20 @@ pub fn record_collection(env: &Env, creator: &Address, address: &Address, kind: 
         &DataKey::CreatorCollectionCount(creator.clone()),
         &(creator_count + 1),
     );
+    env.storage().persistent().extend_ttl(
+        &DataKey::CreatorCollectionCount(creator.clone()),
+        TTL_THRESHOLD,
+        TTL_BUMP,
+    );
 
     // Increment global counter
     let next = global_idx + 1;
     env.storage()
         .persistent()
         .set(&DataKey::CollectionCount, &next);
+    env.storage()
+        .persistent()
+        .extend_ttl(&DataKey::CollectionCount, TTL_THRESHOLD, TTL_BUMP);
 
     // Address-based lookup — allows get_collection_by_id queries
     env.storage()

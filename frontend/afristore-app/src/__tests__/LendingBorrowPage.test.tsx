@@ -27,6 +27,45 @@ jest.mock("@/hooks/useLendingStats", () => ({
     isLoading: false,
   }),
 }));
+
+// Filter options (#1498): collections come from the indexer, tokens from the
+// lending contract's supported-token list. Both use contract addresses.
+const COLLECTION_MASKS = "CMASKSAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAMASK";
+const COLLECTION_BRONZE = "CBRONZEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABRNZ";
+const COLLECTION_UNNAMED = "CUNNAMEDAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAANONE";
+const TOKEN_XLM = "CXLMAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAXLM";
+const TOKEN_USDC = "CUSDCAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUSDC";
+
+const collectionRow = (
+  contractAddress: string,
+  name: string | null,
+  symbol: string | null,
+) => ({
+  id: 1,
+  contractAddress,
+  kind: "normal_721",
+  creator: "GCREATOR",
+  name,
+  symbol,
+  deployedAtLedger: 1,
+});
+
+const mockGetCollections = jest.fn();
+jest.mock("@/lib/indexer", () => ({
+  getCollections: (...args: unknown[]) => mockGetCollections(...args),
+}));
+jest.mock("@/hooks/useSupportedTokens", () => ({
+  useSupportedTokens: () => ({
+    tokens: [
+      { symbol: "XLM", name: "Stellar Lumens", address: TOKEN_XLM, decimals: 7 },
+      { symbol: "USDC", name: "USDC", address: TOKEN_USDC, decimals: 7 },
+    ],
+    isLoading: false,
+    error: null,
+    refresh: jest.fn(),
+  }),
+}));
+
 // Keep the real GuardButton so disconnected and wrong-network clicks exercise its guard.
 jest.mock("@/components/ConnectWalletModal", () => ({
   ConnectWalletModal: ({ isOpen }: { isOpen: boolean }) =>
@@ -93,6 +132,14 @@ describe("LendingBorrowPage", () => {
       isWrongNetwork: false,
     };
     mockFetch.mockReset().mockResolvedValue(response());
+    mockGetCollections.mockReset().mockResolvedValue({
+      collections: [
+        collectionRow(COLLECTION_MASKS, "Savanna Masks", "MASK"),
+        collectionRow(COLLECTION_BRONZE, null, "BRNZ"),
+        collectionRow(COLLECTION_UNNAMED, null, null),
+      ],
+      total: 3,
+    });
   });
 
   it("renders the page, platform stats and only open lending offers", async () => {
@@ -241,4 +288,104 @@ describe("LendingBorrowPage", () => {
     await userEvent.click(screen.getByRole("button", { name: "← Prev" }));
     expect(await screen.findByText("Page 1 / 2")).toBeInTheDocument();
   }, 15000);
+  describe("filters (#1498)", () => {
+    const lastListingsUrl = () =>
+      new URL(String(mockFetch.mock.calls[mockFetch.mock.calls.length - 1][0]));
+
+    it("lists indexed collections and supported tokens instead of mock values", async () => {
+      render(<LendingBorrowPage />);
+      const collections = screen.getByRole("group", { name: "Collection" });
+      expect(
+        await within(collections).findByRole("button", { name: "Savanna Masks" }),
+      ).toBeInTheDocument();
+      // Falls back to the symbol, then to a shortened address.
+      expect(within(collections).getByRole("button", { name: "BRNZ" })).toBeInTheDocument();
+      expect(within(collections).getByRole("button", { name: "CUNN…NONE" })).toHaveAttribute(
+        "title",
+        COLLECTION_UNNAMED,
+      );
+
+      const tokens = screen.getByRole("group", { name: "Token Type" });
+      expect(
+        within(tokens)
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["All", "XLM", "USDC"]);
+
+      for (const mock of ["Stellar Punks", "Lumens Apes", "Cosmo Cats", "yXLM"]) {
+        expect(screen.queryByRole("button", { name: mock })).not.toBeInTheDocument();
+      }
+      expect(mockGetCollections).toHaveBeenCalledTimes(1);
+    });
+
+    it("sends the collection's contract address, not its name, to the indexer", async () => {
+      render(<LendingBorrowPage />);
+      await screen.findByText("Savanna Mask");
+      const collections = screen.getByRole("group", { name: "Collection" });
+      const masks = await within(collections).findByRole("button", { name: "Savanna Masks" });
+      expect(masks).toHaveAttribute("aria-pressed", "false");
+
+      await userEvent.click(masks);
+
+      await waitFor(() =>
+        expect(lastListingsUrl().searchParams.get("collection")).toBe(COLLECTION_MASKS),
+      );
+      expect(lastListingsUrl().pathname).toBe("/api/lending/listings");
+      expect(
+        within(screen.getByRole("group", { name: "Collection" })).getByRole("button", {
+          name: "Savanna Masks",
+        }),
+      ).toHaveAttribute("aria-pressed", "true");
+    });
+
+    it("filters by token address and preselects that token as collateral", async () => {
+      render(<LendingBorrowPage />);
+      await screen.findByText("Savanna Mask");
+      await userEvent.click(
+        within(screen.getByRole("group", { name: "Token Type" })).getByRole("button", {
+          name: "USDC",
+        }),
+      );
+      await waitFor(() =>
+        expect(lastListingsUrl().searchParams.get("currency")).toBe(TOKEN_USDC),
+      );
+
+      await userEvent.click(
+        await screen.findByRole("button", { name: "View loan details for Benin Bronze" }),
+      );
+      expect(screen.getByLabelText("Collateral currency")).toHaveValue(TOKEN_USDC);
+      expect(screen.getByLabelText("Collateral amount (USDC)")).toBeInTheDocument();
+    });
+
+    it("clears both filters and requests unfiltered listings again", async () => {
+      render(<LendingBorrowPage />);
+      await screen.findByText("Savanna Mask");
+      await userEvent.click(await screen.findByRole("button", { name: "BRNZ" }));
+      await userEvent.click(screen.getByRole("button", { name: "XLM" }));
+      await waitFor(() => {
+        expect(lastListingsUrl().searchParams.get("collection")).toBe(COLLECTION_BRONZE);
+        expect(lastListingsUrl().searchParams.get("currency")).toBe(TOKEN_XLM);
+      });
+
+      await userEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+
+      await waitFor(() => {
+        expect(lastListingsUrl().searchParams.has("collection")).toBe(false);
+        expect(lastListingsUrl().searchParams.has("currency")).toBe(false);
+      });
+      expect(screen.queryByRole("button", { name: "Clear filters" })).not.toBeInTheDocument();
+    });
+
+    it("offers only \"All\" when the indexer has no collections", async () => {
+      mockGetCollections.mockResolvedValue({ collections: [], total: 0 });
+      render(<LendingBorrowPage />);
+      await screen.findByText("Savanna Mask");
+      await waitFor(() => expect(mockGetCollections).toHaveBeenCalled());
+      expect(
+        within(screen.getByRole("group", { name: "Collection" }))
+          .getAllByRole("button")
+          .map((button) => button.textContent),
+      ).toEqual(["All"]);
+    });
+  });
 });

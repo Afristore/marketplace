@@ -137,23 +137,20 @@ impl Launchpad {
         env: Env,
         admin: Address,
         platform_fee_receiver: Address,
-        platform_fee_bps: u32,
+        platform_fee: u32,
         platform_fee_token: Address,
     ) -> Result<(), Error> {
         if storage::is_initialized(&env) {
             return Err(Error::AlreadyInitialized);
         }
         admin.require_auth();
-        // Validate fee_bps is within reasonable bounds (max 100% = 10000 bps)
-        if platform_fee_bps > 10_000 {
+        // Flat token amount charged per deployment; cap keeps the fee sane.
+        if platform_fee > 10_000 {
             return Err(Error::InvalidFee);
         }
         storage::set_initialized(&env);
         storage::set_admin(&env, &admin);
-        if platform_fee_bps > 10_000 {
-            return Err(Error::InvalidFee);
-        }
-        storage::set_platform_fee(&env, &platform_fee_receiver, platform_fee_bps);
+        storage::set_platform_fee(&env, &platform_fee_receiver, platform_fee);
         storage::set_platform_fee_token(&env, &platform_fee_token);
         Ok(())
     }
@@ -185,6 +182,13 @@ impl Launchpad {
             &wasm_lazy_721,
             &wasm_lazy_1155,
         );
+        events::publish_wasm_hashes(
+            &env,
+            &wasm_normal_721,
+            &wasm_normal_1155,
+            &wasm_lazy_721,
+            &wasm_lazy_1155,
+        );
         Ok(())
     }
 
@@ -206,6 +210,10 @@ impl Launchpad {
     ) -> Result<Address, Error> {
         storage::extend_instance_ttl(&env);
         creator.require_auth();
+
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
 
         // Validate name is not empty
         if name.is_empty() {
@@ -277,6 +285,10 @@ impl Launchpad {
         storage::extend_instance_ttl(&env);
         creator.require_auth();
 
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
+
         // Validate name is not empty
         if name.is_empty() {
             return Err(Error::EmptyName);
@@ -339,6 +351,10 @@ impl Launchpad {
     ) -> Result<Address, Error> {
         storage::extend_instance_ttl(&env);
         creator.require_auth();
+
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
 
         // Validate name is not empty
         if name.is_empty() {
@@ -410,6 +426,10 @@ impl Launchpad {
         storage::extend_instance_ttl(&env);
         creator.require_auth();
 
+        if royalty_bps > 10_000 {
+            return Err(Error::InvalidRoyalty);
+        }
+
         // Validate name is not empty
         if name.is_empty() {
             return Err(Error::EmptyName);
@@ -460,6 +480,7 @@ impl Launchpad {
         storage::extend_instance_ttl(&env);
         storage::require_admin(&env)?;
         storage::set_staking_wasm_hash(&env, &wasm_staking);
+        events::publish_staking_wasm_hash(&env, &wasm_staking);
         Ok(())
     }
 
@@ -471,6 +492,7 @@ impl Launchpad {
         storage::extend_instance_ttl(&env);
         storage::require_admin(&env)?;
         storage::set_royalty_splitter_wasm_hash(&env, &wasm_splitter);
+        events::publish_royalty_splitter_wasm_hash(&env, &wasm_splitter);
         Ok(())
     }
 
@@ -574,18 +596,21 @@ impl Launchpad {
         storage::extend_instance_ttl(&env);
         storage::require_admin(&env)?;
         new_admin.require_auth();
+        let old_admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         storage::set_admin(&env, &new_admin);
+        events::publish_admin_transfer(&env, &old_admin, &new_admin);
         Ok(())
     }
 
-    pub fn update_platform_fee(env: Env, receiver: Address, fee_bps: u32) -> Result<(), Error> {
+    pub fn update_platform_fee(env: Env, receiver: Address, fee: u32) -> Result<(), Error> {
         storage::extend_instance_ttl(&env);
         storage::require_admin(&env)?;
-        // Validate fee_bps is within reasonable bounds (max 100% = 10000 bps)
-        if fee_bps > 10_000 {
+        // Flat token amount charged per deployment; cap keeps the fee sane.
+        if fee > 10_000 {
             return Err(Error::InvalidFee);
         }
-        storage::set_platform_fee(&env, &receiver, fee_bps);
+        storage::set_platform_fee(&env, &receiver, fee);
+        events::publish_platform_fee(&env, &receiver, fee);
         Ok(())
     }
 
@@ -598,6 +623,7 @@ impl Launchpad {
         // Validate the token is approved before setting it as the platform fee token
         storage::require_approved_currency(&env, &token)?;
         storage::set_platform_fee_token(&env, &token);
+        events::publish_platform_fee_token(&env, &token);
         Ok(())
     }
 
@@ -607,6 +633,7 @@ impl Launchpad {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         admin.require_auth();
         storage::set_approved_currency(&env, &currency, true);
+        events::publish_currency_approval(&env, &currency, true);
         Ok(())
     }
 
@@ -616,6 +643,7 @@ impl Launchpad {
         let admin = storage::get_admin(&env).ok_or(Error::NotInitialized)?;
         admin.require_auth();
         storage::set_approved_currency(&env, &currency, false);
+        events::publish_currency_approval(&env, &currency, false);
         Ok(())
     }
 
@@ -640,8 +668,9 @@ impl Launchpad {
         storage::collection_count(&env)
     }
 
-    pub fn admin(env: Env) -> Address {
-        storage::get_admin(&env).unwrap()
+    /// Return the configured admin, or NotInitialized before initialization.
+    pub fn admin(env: Env) -> Result<Address, Error> {
+        storage::get_admin(&env).ok_or(Error::NotInitialized)
     }
 
     pub fn platform_fee(env: Env) -> (Address, u32) {

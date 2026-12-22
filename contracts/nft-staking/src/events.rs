@@ -27,6 +27,22 @@ pub struct RewardsClaimedEvent {
     pub timestamp: u64,
 }
 
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardRateUpdatedEvent {
+    pub old_rate: i128,
+    pub new_rate: i128,
+    pub timestamp: u64,
+}
+
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RewardsWithdrawnEvent {
+    pub recipient: Address,
+    pub amount: i128,
+    pub timestamp: u64,
+}
+
 impl StakedEvent {
     #[allow(deprecated)]
     pub fn publish(self, env: &Env) {
@@ -48,5 +64,21 @@ impl RewardsClaimedEvent {
     pub fn publish(self, env: &Env) {
         env.events()
             .publish((soroban_sdk::symbol_short!("reward"),), self);
+    }
+}
+
+impl RewardRateUpdatedEvent {
+    #[allow(deprecated)]
+    pub fn publish(self, env: &Env) {
+        env.events()
+            .publish((soroban_sdk::symbol_short!("rate_upd"),), self);
+    }
+}
+
+impl RewardsWithdrawnEvent {
+    #[allow(deprecated)]
+    pub fn publish(self, env: &Env) {
+        env.events()
+            .publish((soroban_sdk::symbol_short!("withdraw"),), self);
     }
 }

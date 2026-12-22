@@ -24,7 +24,7 @@ const collections = new Map<string, E2eMockCollection>();
 let nextSplitterId = 1;
 export interface E2eMockSplitter {
   owner: string;
-  recipients: Array<{ address: string; percentage: number }>;
+  recipients: Array<{ address: string; shareBps: number }>;
 }
 const splitters = new Map<string, E2eMockSplitter>();
 
@@ -137,7 +137,7 @@ export function registerE2eMockListingsOnWindow(): void {
 
 export function e2eMockDeployRoyaltySplitter(
   owner: string,
-  recipients: Array<{ address: string; percentage: number }>,
+  recipients: Array<{ address: string; shareBps: number }>,
 ): string {
   consumeForcedRejection();
 

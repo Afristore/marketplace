@@ -56,7 +56,6 @@ router.get('/listings', async (req: Request, res: Response) => {
   try {
     const where: any = { status: 'Open' };
     if (collection) where.nftContract = String(collection);
-    if (currency) where.currency = String(currency);
 
     const [results, total] = await prisma.$transaction([
       prisma.lendingListing.findMany({
