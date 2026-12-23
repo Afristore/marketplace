@@ -1,6 +1,15 @@
 import React from "react";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import HomePage from "../app/page";
+
+const mockFetchMarketplaceStats = jest.fn();
+jest.mock("@/lib/indexer", () => ({
+  fetchMarketplaceStats: () => mockFetchMarketplaceStats(),
+}));
+
+jest.mock("@/lib/contract", () => ({
+  stroopsToXlm: (stroops: bigint) => String(stroops / 10_000_000n),
+}));
 
 // Mock intersection observer
 class MockIntersectionObserver {
@@ -51,6 +60,13 @@ jest.mock("@/components/FeaturedListings", () => ({
 describe("HomePage", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockFetchMarketplaceStats.mockResolvedValue({
+      totalListings: 42,
+      activeListings: 18,
+      totalSales: 24,
+      activeUsers: 11,
+      totalVolume: "12340000000",
+    });
   });
 
   it("calls connect when disconnected CTA is clicked", () => {
@@ -83,5 +99,26 @@ describe("HomePage", () => {
     fireEvent.click(ctas[0]);
     expect(mockPush).toHaveBeenCalledWith("/explore");
     expect(mockConnect).not.toHaveBeenCalled();
+  });
+
+  it("fetches live marketplace stats on mount and falls back gracefully when unavailable (#1528)", async () => {
+    mockIsConnected = false;
+    mockIsConnecting = false;
+
+    const { unmount } = render(<HomePage />);
+    await waitFor(() => {
+      expect(mockFetchMarketplaceStats).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByText("120")).not.toBeInTheDocument();
+    expect(screen.queryByText("850")).not.toBeInTheDocument();
+    expect(screen.queryByText("45,000")).not.toBeInTheDocument();
+    unmount();
+
+    mockFetchMarketplaceStats.mockRejectedValueOnce(new Error("Indexer offline"));
+    render(<HomePage />);
+    await waitFor(() => {
+      expect(mockFetchMarketplaceStats).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getAllByText(/^0$/).length).toBeGreaterThanOrEqual(2);
   });
 });

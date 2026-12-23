@@ -2,7 +2,8 @@
  * Component tests for AuctionsPage (app/auctions/page.tsx).
  */
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import { getCachedMetadata } from "@/lib/ipfs";
 
 // ── Mocks ─────────────────────────────────────────────────────────────────────
 
@@ -76,7 +77,7 @@ describe("AuctionsPage", () => {
     });
   });
 
-  it("renders auction cards when isLoading is false and auctions are present", () => {
+  it("renders auction cards when isLoading is false and auctions are present", async () => {
     mockIsLoading = false;
     mockAuctions = [
       {
@@ -93,7 +94,11 @@ describe("AuctionsPage", () => {
 
     render(<AuctionsPage />);
     expect(screen.queryByTestId("auction-skeletons")).not.toBeInTheDocument();
-    expect(screen.getByText("Auction #1")).toBeInTheDocument();
+    expect(await screen.findByText("Artwork 1")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(getCachedMetadata).toHaveBeenCalledTimes(1);
+    });
+    expect(getCachedMetadata).toHaveBeenCalledWith("Qm1");
   });
 
   it("renders empty state when not loading and auctions list is empty", () => {

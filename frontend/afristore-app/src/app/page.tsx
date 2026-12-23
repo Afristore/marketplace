@@ -11,6 +11,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useWalletContext } from "@/context/WalletContext";
 import { FeaturedListings } from "@/components/FeaturedListings";
+import { fetchMarketplaceStats, MarketplaceStats } from "@/lib/indexer";
+import { stroopsToXlm } from "@/lib/contract";
 import {
   ArrowRight,
   Wallet,
@@ -35,14 +37,20 @@ function useCountUp(target: number, duration = 2000, start = false) {
   const [count, setCount] = useState(0);
   useEffect(() => {
     if (!start) return;
-    let startTime: number;
+    if (target <= 0) {
+      setCount(0);
+      return;
+    }
+    let startTime: number | undefined;
+    let frameId = 0;
     const step = (timestamp: number) => {
-      if (!startTime) startTime = timestamp;
+      if (startTime === undefined) startTime = timestamp;
       const progress = Math.min((timestamp - startTime) / duration, 1);
       setCount(Math.floor(progress * target));
-      if (progress < 1) requestAnimationFrame(step);
+      if (progress < 1) frameId = requestAnimationFrame(step);
     };
-    requestAnimationFrame(step);
+    frameId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(frameId);
   }, [target, duration, start]);
   return count;
 }
@@ -74,6 +82,7 @@ export default function HomePage() {
   const { isConnected, connect, isConnecting } = useWalletContext();
   const [heroIdx, setHeroIdx] = useState(0);
   const [heroLoaded, setHeroLoaded] = useState(false);
+  const [stats, setStats] = useState<MarketplaceStats | null>(null);
   const statsView = useInView(0.3);
 
   // Auto-rotate hero images
@@ -85,9 +94,32 @@ export default function HomePage() {
     return () => clearInterval(timer);
   }, []);
 
-  const artists = useCountUp(120, 2200, statsView.inView);
-  const artworks = useCountUp(850, 2400, statsView.inView);
-  const volume = useCountUp(45000, 2600, statsView.inView);
+  // Load live marketplace stats with graceful fallback to 0 when unavailable.
+  useEffect(() => {
+    let cancelled = false;
+    fetchMarketplaceStats()
+      .then((data) => {
+        if (!cancelled && data) setStats(data);
+      })
+      .catch(() => {
+        // Leave stats null so counters fall back gracefully to 0.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const volumeTarget = (() => {
+    const raw = stats?.totalVolume;
+    if (!raw) return 0;
+    const intPart = raw.split(".")[0];
+    if (!/^\d+$/.test(intPart)) return 0;
+    return Math.floor(Number(stroopsToXlm(BigInt(intPart))));
+  })();
+
+  const artists = useCountUp(stats?.activeUsers ?? 0, 2200, statsView.inView);
+  const artworks = useCountUp(stats?.totalListings ?? 0, 2400, statsView.inView);
+  const volume = useCountUp(volumeTarget, 2600, statsView.inView);
 
   return (
     <div className="min-h-screen bg-brand-50">
