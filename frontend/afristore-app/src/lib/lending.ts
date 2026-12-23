@@ -832,7 +832,7 @@ export async function getNftOwner(
     const result = await invokeContract(
       callerPublicKey,
       "owner_of",
-      [nativeToScVal(BigInt(tokenId), { type: "u64" })],
+      [nativeToScVal(BigInt(tokenId), { type: "u128" })],
       true,
       nftContract
     );
