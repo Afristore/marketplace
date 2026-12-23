@@ -19,6 +19,8 @@ import { useBuyArtwork } from "@/hooks/useMarketplace";
 import { usePlaceBid } from "@/hooks/usePlaceBid";
 import { useListingOffers, useMakeOffer } from "@/hooks/useOffers";
 import { useListingActivity } from "@/hooks/useUserActivity";
+import { useTransientErrorToast } from "@/hooks/useTransientErrorToast";
+import { getReadableErrorMessage } from "@/lib/errors";
 import { GuardButton } from "@/components/WalletGuard";
 import {
   ExternalLink,
@@ -78,6 +80,8 @@ export default function ListingInteractiveArea({
   const [bidAmount, setBidAmount] = useState("");
   const [offerAmount, setOfferAmount] = useState("");
   const [offerSuccess, setOfferSuccess] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  useTransientErrorToast(actionError);
 
   const artist = listing?.artist || auction?.creator;
   const isOwn = publicKey === artist;
@@ -101,35 +105,50 @@ export default function ListingInteractiveArea({
 
   const handleBuy = async () => {
     if (!listing) return;
-    const success = await buy(listing.listing_id);
-    if (success) {
-      const updated = await getListing(listing.listing_id);
-      setListing(updated);
+    setActionError(null);
+    try {
+      const success = await buy(listing.listing_id);
+      if (success) {
+        const updated = await getListing(listing.listing_id);
+        setListing(updated);
+      }
+    } catch (err: unknown) {
+      setActionError(getReadableErrorMessage(err, "Purchase failed"));
     }
   };
 
   const handleBid = async () => {
     if (!auction || !bidAmount) return;
-    const success = await bid(auction.auction_id, Number(bidAmount));
-    if (success) {
-      const updated = await getAuction(auction.auction_id);
-      setAuction(updated);
-      setBidAmount("");
+    setActionError(null);
+    try {
+      const success = await bid(auction.auction_id, Number(bidAmount));
+      if (success) {
+        const updated = await getAuction(auction.auction_id);
+        setAuction(updated);
+        setBidAmount("");
+      }
+    } catch (err: unknown) {
+      setActionError(getReadableErrorMessage(err, "Failed to place bid"));
     }
   };
 
   const handleMakeOffer = async () => {
     if (!listing || !offerAmount) return;
-    const success = await makeOffer(
-      listing.listing_id,
-      Number(offerAmount),
-      listing.token
-    );
-    if (success) {
-      setOfferSuccess(true);
-      setOfferAmount("");
-      refreshOffers();
-      setTimeout(() => setOfferSuccess(false), 3000);
+    setActionError(null);
+    try {
+      const success = await makeOffer(
+        listing.listing_id,
+        Number(offerAmount),
+        listing.token
+      );
+      if (success) {
+        setOfferSuccess(true);
+        setOfferAmount("");
+        await refreshOffers();
+        setTimeout(() => setOfferSuccess(false), 3000);
+      }
+    } catch (err: unknown) {
+      setActionError(getReadableErrorMessage(err, "Failed to make offer"));
     }
   };
 
@@ -394,7 +413,10 @@ export default function ListingInteractiveArea({
               </div>
             )}
             {offerError && (
-              <div className="p-3 rounded-xl bg-terracotta-500/10 border border-terracotta-500/20 text-terracotta-400 text-xs flex items-center gap-2">
+              <div
+                role="alert"
+                className="p-3 rounded-xl bg-terracotta-500/10 border border-terracotta-500/20 text-terracotta-400 text-xs flex items-center gap-2"
+              >
                 <AlertCircle size={16} />
                 {offerError}
               </div>
@@ -419,10 +441,13 @@ export default function ListingInteractiveArea({
           </div>
         )}
 
-        {(buyError || bidError) && (
-          <div className="p-4 rounded-xl bg-terracotta-500/10 border border-terracotta-500/20 text-terracotta-400 text-xs flex items-center gap-3">
+        {(actionError || buyError || bidError) && (
+          <div
+            role="alert"
+            className="p-4 rounded-xl bg-terracotta-500/10 border border-terracotta-500/20 text-terracotta-400 text-xs flex items-center gap-3"
+          >
             <AlertCircle size={16} />
-            {buyError || bidError}
+            {actionError || buyError || bidError}
           </div>
         )}
 

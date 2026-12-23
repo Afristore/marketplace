@@ -12,6 +12,7 @@ const mockPrisma = vi.hoisted(() => {
         listing: { findMany: vi.fn() },
         stakedNFT: { findMany: vi.fn(), count: vi.fn() },
         auction: { findUnique: vi.fn() },
+        marketplaceEvent: { findMany: vi.fn() },
         lendingListing: { findMany: vi.fn(), count: vi.fn() },
         lendingConfig: { findUnique: vi.fn() },
         $transaction: vi.fn(async (ops: unknown) =>
@@ -478,5 +479,57 @@ describe('GET /api/auctions/:id', () => {
 
         expect(res.status).toBe(500);
         expect(res.body).toEqual({ error: 'Failed to fetch auction' });
+    });
+});
+
+// ── GET /api/auctions/:id/bids (#1526) ───────────────────────────────────────
+
+describe('GET /api/auctions/:id/bids', () => {
+    it('returns only BID_PLACED events for the auction ordered newest first', async () => {
+        mockPrisma.marketplaceEvent.findMany.mockResolvedValue([
+            {
+                id: 5,
+                listingId: 17n,
+                eventType: 'BID_PLACED',
+                actor: 'GBIDDER',
+                data: { auction_id: '17', bidder: 'GBIDDER', bid_amount: '75000000' },
+                ledgerSequence: 200,
+            },
+        ]);
+
+        const res = await request(app).get('/api/auctions/17/bids');
+
+        expect(res.status).toBe(200);
+        expect(res.body).toEqual([
+            {
+                id: 5,
+                listingId: '17',
+                eventType: 'BID_PLACED',
+                actor: 'GBIDDER',
+                data: { auction_id: '17', bidder: 'GBIDDER', bid_amount: '75000000' },
+                ledgerSequence: 200,
+            },
+        ]);
+        expect(mockPrisma.marketplaceEvent.findMany).toHaveBeenCalledWith({
+            where: { listingId: 17n, eventType: 'BID_PLACED' },
+            orderBy: { ledgerSequence: 'desc' },
+        });
+    });
+
+    it.each(['abc', '-1', '1.5'])('rejects malformed auction ID %s with 400', async (id) => {
+        const res = await request(app).get(`/api/auctions/${id}/bids`);
+
+        expect(res.status).toBe(400);
+        expect(res.body).toEqual({ error: 'Invalid ID format' });
+        expect(mockPrisma.marketplaceEvent.findMany).not.toHaveBeenCalled();
+    });
+
+    it('returns 500 when the database fails', async () => {
+        mockPrisma.marketplaceEvent.findMany.mockRejectedValue(new Error('DB down'));
+
+        const res = await request(app).get('/api/auctions/1/bids');
+
+        expect(res.status).toBe(500);
+        expect(res.body).toEqual({ error: 'Failed to fetch auction bids' });
     });
 });

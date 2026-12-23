@@ -388,6 +388,55 @@ function mapListingHistoryEvent(
 }
 
 /**
+ * Fetches bid history events for a specific auction.
+ */
+export async function getAuctionBids(
+  auctionId: number,
+): Promise<ActivityEvent[]> {
+  if (!Number.isFinite(auctionId)) return [];
+  try {
+    const raw = await fetchWithRetry<unknown>(`/auctions/${auctionId}/bids`);
+    return parseActivityList(raw).map((ev) =>
+      mapAuctionBidEvent(ev, auctionId),
+    );
+  } catch (e) {
+    console.warn(
+      "[indexer] getAuctionBids:",
+      e instanceof Error ? e.message : e,
+    );
+    return [];
+  }
+}
+
+function mapAuctionBidEvent(
+  ev: RawMarketplaceEvent,
+  auctionId: number,
+): ActivityEvent {
+  const data = ev.data;
+  const ts = ev.ledgerTimestamp
+    ? new Date(ev.ledgerTimestamp).getTime()
+    : Date.now();
+  const amountField =
+    data.bid_amount ??
+    (data as { amount?: unknown }).amount ??
+    (data as { price?: unknown }).price;
+  const price = amountField != null ? String(amountField) : "0";
+  const bidder = addrString(data.bidder);
+
+  return {
+    id: `bid_${ev.id}`,
+    type: "SALE",
+    listing_id: auctionId,
+    title: `Auction #${auctionId}`,
+    price,
+    timestamp: ts,
+    from: bidder || ev.actor,
+    to: config.contractId,
+    tx_hash: `ledger_${ev.ledgerSequence}`,
+  };
+}
+
+/**
  * Deployed collections from the indexer (Supplementary to on-chain `all_collections` when the indexer is synced).
  */
 export async function getCollections(
@@ -551,6 +600,8 @@ export interface MarketplaceStats {
   totalListings: number;
   activeListings: number;
   totalSales: number;
+  activeUsers?: number;
+  totalVolume?: string;
 }
 
 /**
@@ -570,6 +621,12 @@ export async function fetchMarketplaceStats(): Promise<MarketplaceStats | null> 
         totalListings: Number(o.totalListings ?? 0),
         activeListings: Number(o.activeListings ?? 0),
         totalSales: Number(o.totalSales ?? 0),
+        ...(typeof o.activeUsers === "number" && Number.isFinite(o.activeUsers)
+          ? { activeUsers: o.activeUsers }
+          : {}),
+        ...(typeof o.totalVolume === "string"
+          ? { totalVolume: o.totalVolume }
+          : {}),
       };
     }
     return null;

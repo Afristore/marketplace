@@ -443,6 +443,27 @@ router.get('/auctions/:id', async (req: Request, res: Response) => {
     }
 });
 
+// GET /auctions/:id/bids — bid event history for a single auction
+router.get('/auctions/:id/bids', async (req: Request, res: Response) => {
+    const id = req.params.id as string;
+    if (!/^\d+$/.test(id)) {
+        return res.status(400).json({ error: 'Invalid ID format' });
+    }
+    try {
+        const results = await prisma.marketplaceEvent.findMany({
+            where: {
+                listingId: BigInt(id),
+                eventType: 'BID_PLACED',
+            },
+            orderBy: { ledgerSequence: 'desc' },
+        });
+        res.json(serialize(results));
+    } catch (err) {
+        console.error('Error details:', err);
+        res.status(500).json({ error: 'Failed to fetch auction bids' });
+    }
+});
+
 // GET /offers?listing_id=&offerer=&owner=&status=&limit=&offset=
 router.get('/offers', async (req: Request, res: Response) => {
     const { listing_id, offerer, owner, status, limit, offset } = req.query;

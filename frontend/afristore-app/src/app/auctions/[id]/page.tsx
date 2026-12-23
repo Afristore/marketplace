@@ -10,7 +10,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { getAuction, stroopsToXlm, Auction } from "@/lib/contract";
 import { fetchMetadata, cidToGatewayUrl, ArtworkMetadata } from "@/lib/ipfs";
-import { getListingActivity, ActivityEvent } from "@/lib/indexer";
+import { getAuctionBids, ActivityEvent } from "@/lib/indexer";
 import { getReadableErrorMessage } from "@/lib/errors";
 import { useWalletContext } from "@/context/WalletContext";
 import { usePlaceBid } from "@/hooks/usePlaceBid";
@@ -148,7 +148,7 @@ export default function AuctionDetailPage() {
 
       const [meta, history] = await Promise.all([
         fetchMetadata(auctionData.metadata_cid).catch(() => null),
-        getListingActivity(Number(id)).catch(() => [] as ActivityEvent[]),
+        getAuctionBids(Number(id)).catch(() => [] as ActivityEvent[]),
       ]);
       setMetadata(meta);
       setBidHistory(history);

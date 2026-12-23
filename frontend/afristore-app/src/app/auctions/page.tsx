@@ -160,41 +160,6 @@ export default function AuctionsPage() {
   const { auctions, isLoading, error, refresh } = useAuctions();
   const [tab, setTab] = useState<Tab>("all");
 
-  const [metadataMap, setMetadataMap] = useState<
-    Map<string, ArtworkMetadata | null>
-  >(new Map());
-
-  // Resolve metadata for all auctions
-  useEffect(() => {
-    if (auctions.length === 0) return;
-    let cancelled = false;
-    const resolveAll = async () => {
-      try {
-        const entries: [string, ArtworkMetadata | null][] = [];
-        await Promise.all(
-          auctions.map(async (a) => {
-            if (!a.metadata_cid) return;
-            if (!a.metadata_cid) return;
-            try {
-              const meta = await getCachedMetadata(a.metadata_cid);
-              entries.push([a.metadata_cid, meta]);
-            } catch (err) {
-              console.error(`Failed to load metadata for ${a.metadata_cid}:`, err);
-              entries.push([a.metadata_cid, null]);
-            }
-          }),
-        );
-        if (!cancelled) setMetadataMap(new Map(entries));
-      } catch (err) {
-        console.error("Failed to resolve metadata:", err);
-      }
-    };
-    resolveAll();
-    return () => {
-      cancelled = true;
-    };
-  }, [auctions]);
-
   const filtered = useMemo(() => {
     const list =
       tab === "all" ? auctions : auctions.filter((a) => a.status === tab);

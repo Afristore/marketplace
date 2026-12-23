@@ -5,6 +5,7 @@ import axios from "axios";
 import {
   getWalletActivity,
   getRoyaltyStats,
+  getAuctionBids,
   getListingActivity,
   getCollections,
   getCollection,
@@ -390,11 +391,19 @@ describe("preferences and stats error handling", () => {
   it("handles fetchMarketplaceStats success and error paths", async () => {
     try {
       mockedAxios.get.mockResolvedValueOnce({
-        data: { totalListings: 10, activeListings: 8, totalSales: 2 },
+        data: {
+          totalListings: 10,
+          activeListings: 8,
+          totalSales: 2,
+          activeUsers: 4,
+          totalVolume: "50000000000",
+        },
         status: 200,
       });
       const stats = await fetchMarketplaceStats();
       expect(stats?.totalListings).toBe(10);
+      expect(stats?.activeUsers).toBe(4);
+      expect(stats?.totalVolume).toBe("50000000000");
 
       mockedAxios.get.mockRejectedValueOnce(new Error("Timeout"));
       const failed = await fetchMarketplaceStats();
@@ -403,6 +412,38 @@ describe("preferences and stats error handling", () => {
       console.error("Test failed:", error);
       throw error;
     }
+  });
+
+  it("maps auction bid events and handles invalid IDs / errors in getAuctionBids (#1526)", async () => {
+    mockedAxios.get.mockResolvedValueOnce({
+      data: [
+        {
+          id: 9,
+          eventType: "BID_PLACED",
+          actor: "GBIDDER",
+          listingId: "7",
+          data: { auction_id: "7", bidder: "GBIDDER", bid_amount: "25000000" },
+          ledgerSequence: 120,
+          ledgerTimestamp: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      status: 200,
+    });
+
+    const bids = await getAuctionBids(7);
+    expect(bids).toHaveLength(1);
+    expect(bids[0]).toMatchObject({
+      id: "bid_9",
+      listing_id: 7,
+      price: "25000000",
+      from: "GBIDDER",
+      tx_hash: "ledger_120",
+    });
+
+    expect(await getAuctionBids(NaN)).toEqual([]);
+
+    mockedAxios.get.mockRejectedValueOnce(new Error("Network error"));
+    expect(await getAuctionBids(7)).toEqual([]);
   });
 
   it("handles getOwnedTokens success, empty input, and re-throws on network failure", async () => {
